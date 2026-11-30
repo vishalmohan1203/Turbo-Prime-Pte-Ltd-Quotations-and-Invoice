@@ -33,9 +33,11 @@
           {% endif %}
           {% endif %}
           <a class="btn sm sec" href="{{ url_for('duplicate', qid=r['id']) }}">Duplicate</a>
+          {% if g.user and g.user['is_admin'] %}
           <form method="post" action="{{ url_for('delete', qid=r['id']) }}" onsubmit="return confirm('Delete quotation {{ r['quote_no'] }}? This cannot be undone.')">
             <button class="btn sm danger" type="submit">Delete</button>
           </form>
+          {% endif %}
         </div></td>
       </tr>
     {% endfor %}
