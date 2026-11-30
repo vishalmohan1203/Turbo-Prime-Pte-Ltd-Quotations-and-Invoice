@@ -1524,13 +1524,13 @@ STD_TITLE_TOP, STD_TO_TOP = 147.1, 164.2  # where the title and the 'To' block s
 STD_DETAILS_X = 378.2                     # left edge of the No / Date / ... details block
 
 
-def std_doc(buf, company, title, bottom_m=40, later_heading=None):
+def std_doc(buf, company, title, bottom_m=40, later_heading=None, later_block=None):
     """Page set-up shared by all documents (the quotation's). Returns doc, letterhead flowable, top.
     later_heading: a title repeated under the letterhead on pages 2, 3, ... (the delivery order's)."""
     hw, hx, htop = STD_HEADER
     left_m = STD_LEFT - 6                                  # frames add 6 pt padding
     doc, hdr, _hh = make_doc(buf, LETTER, left_m, LETTER[0] - STD_RIGHT - 6, htop - 6, bottom_m,
-                             company, title, hw, hx - left_m - 6, later_heading)
+                             company, title, hw, hx - left_m - 6, later_heading, later_block)
     return doc, hdr, htop
 
 
@@ -1683,7 +1683,7 @@ def pdf_for(row):
 
 
 def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw=None, hleft=0,
-             later_heading=None):
+             later_heading=None, later_block=None):
     """Document template shared by all PDFs. Page 1 starts with the letterhead (the first flowable of the
     story, returned as `hdr`); every following page gets the same letterhead drawn at the same place and its
     content starts right below it - so a document that runs to more pages always looks the same.
@@ -1710,6 +1710,10 @@ def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw
     if later_heading:                          # e.g. "Delivery Order": repeated under the letterhead
         title_base = PH - STD_TITLE_TOP - 14.7 * 0.93 - 1.0      # same height as the page-1 title
         later_top = min(later_top, title_base - 14)
+    block_h = 0
+    if later_block:                            # e.g. the To + details block: repeated under the title
+        block_h = later_block().wrap(doc.width - 12, 800)[1]
+        later_top = min(later_top, PH - STD_TO_TOP - block_h - 3.9)   # items start where page 1's do
 
     def draw_letterhead(canv, _doc):
         canv.drawImage(ImageReader(io.BytesIO(data)), hx, hy, width=hdr_w, height=hdr_h, mask="auto")
@@ -1724,6 +1728,10 @@ def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw
             canv.setLineWidth(0.9)
             canv.line(cx - tw / 2, title_base - 2.2, cx + tw / 2, title_base - 2.2)
             canv.restoreState()
+        if later_block:                        # at the same place as on page 1
+            blk = later_block()
+            blk.wrapOn(canv, doc.width - 12, 800)
+            blk.drawOn(canv, left_m + 6, PH - STD_TO_TOP - block_h - 1.9)
 
     doc.addPageTemplates([
         PageTemplate(id="first", onPageEnd=_draft_mark,
@@ -1803,8 +1811,6 @@ def build_pdf(q, items, jo=None, do=None):
         q = {**dict(q), **{k: src[k] for k in ("remarks", "discount_type", "discount_value",
                                                "subtotal", "discount_amt", "total")}}
     buf = io.BytesIO()
-    doc, header, htop = std_doc(buf, q["company"], f"Delivery Order {do['do_no']}",
-                                later_heading="Delivery Order" if do is not None else None)
     st = std_styles()                       # the quotation's text sizes
     base, bold, title, ctr, right, head_c = st["base"], st["bold"], st["title"], st["ctr"], st["right"], st["head_c"]
     desc_st = base
@@ -1817,9 +1823,7 @@ def build_pdf(q, items, jo=None, do=None):
     def para(value, style=base):
         return Paragraph(txt(value), style)
 
-    # ---- Header: the image of the company the quotation belongs to --------
     heading = "Delivery Order" if do is not None else "Job Order" if jo else "Quotation"
-    story = std_top(header, htop, heading, title, STD_W)
 
     # ---- To (left) and document details (right) ------------------------
     if do is not None:
@@ -1845,9 +1849,15 @@ def build_pdf(q, items, jo=None, do=None):
     right_w = max([stringWidth(first, "Helvetica-Bold", 10)] +
                   [stringWidth(t, "Helvetica", 10) for t in others] +
                   ([stringWidth(DO_BANNER, "Helvetica-Bold", 10)] if do is not None else []))
-    info = to_and_details(q["to_address"], right_block, right_w, base)
-    info.hAlign = "LEFT"
-    story += [info, Spacer(1, 8)]
+    def make_info():
+        t = to_and_details(q["to_address"], right_block, right_w, base)
+        t.hAlign = "LEFT"
+        return t
+
+    # pages 2, 3, ... repeat the title and this To + details block above the continuing items
+    doc, header, htop = std_doc(buf, q["company"], f"Delivery Order {do['do_no']}",
+                                later_heading=heading, later_block=make_info)
+    story = std_top(header, htop, heading, title, STD_W) + [make_info(), Spacer(1, 8)]
 
     if do is not None:
         # ---- Delivery order body: no prices / discount / terms (as in the sample) ----
