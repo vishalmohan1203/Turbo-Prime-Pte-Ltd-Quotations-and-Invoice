@@ -298,6 +298,19 @@ def admin_required(f):
     return wrapper
 
 
+def admin_delete(f):
+    """Only admins may delete documents (so nothing important is removed by mistake). Others get a
+    message and are sent back to the page they were on."""
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not (g.user and g.user["is_admin"]):
+            flash("Only an admin can delete documents. Please ask an admin if this one should be removed.", "err")
+            back = request.referrer or url_for("index")
+            return redirect(back if back.startswith(request.host_url) or back.startswith("/") else url_for("index"))
+        return f(*args, **kwargs)
+    return wrapper
+
+
 def password_problem(pw, confirm):
     if len(pw) < 8:
         return "Password must be at least 8 characters."
@@ -1511,12 +1524,13 @@ STD_TITLE_TOP, STD_TO_TOP = 147.1, 164.2  # where the title and the 'To' block s
 STD_DETAILS_X = 378.2                     # left edge of the No / Date / ... details block
 
 
-def std_doc(buf, company, title, bottom_m=40):
-    """Page set-up shared by all documents (the quotation's). Returns doc, letterhead flowable, top."""
+def std_doc(buf, company, title, bottom_m=40, later_heading=None):
+    """Page set-up shared by all documents (the quotation's). Returns doc, letterhead flowable, top.
+    later_heading: a title repeated under the letterhead on pages 2, 3, ... (the delivery order's)."""
     hw, hx, htop = STD_HEADER
     left_m = STD_LEFT - 6                                  # frames add 6 pt padding
     doc, hdr, _hh = make_doc(buf, LETTER, left_m, LETTER[0] - STD_RIGHT - 6, htop - 6, bottom_m,
-                             company, title, hw, hx - left_m - 6)
+                             company, title, hw, hx - left_m - 6, later_heading)
     return doc, hdr, htop
 
 
@@ -1668,7 +1682,8 @@ def pdf_for(row):
     g.pdf_draft = bool(row["is_draft"])
 
 
-def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw=None, hleft=0):
+def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw=None, hleft=0,
+             later_heading=None):
     """Document template shared by all PDFs. Page 1 starts with the letterhead (the first flowable of the
     story, returned as `hdr`); every following page gets the same letterhead drawn at the same place and its
     content starts right below it - so a document that runs to more pages always looks the same.
@@ -1691,14 +1706,30 @@ def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw
         hdr_w, hdr_h, hx = doc.width, doc.width * ih / iw, left_m + 6
     hy = PH - top_m - 6 - hdr_h
 
+    later_top = hy - 14 + 6                    # top of the content on pages 2, 3, ...
+    if later_heading:                          # e.g. "Delivery Order": repeated under the letterhead
+        title_base = PH - STD_TITLE_TOP - 14.7 * 0.93 - 1.0      # same height as the page-1 title
+        later_top = min(later_top, title_base - 14)
+
     def draw_letterhead(canv, _doc):
         canv.drawImage(ImageReader(io.BytesIO(data)), hx, hy, width=hdr_w, height=hdr_h, mask="auto")
+        if later_heading:
+            canv.saveState()
+            canv.setFont("Helvetica-Bold", 14.7)
+            canv.setFillColor(NAVY)
+            canv.setStrokeColor(NAVY)
+            cx = left_m + doc.width / 2
+            canv.drawCentredString(cx, title_base, later_heading)
+            tw = stringWidth(later_heading, "Helvetica-Bold", 14.7)
+            canv.setLineWidth(0.9)
+            canv.line(cx - tw / 2, title_base - 2.2, cx + tw / 2, title_base - 2.2)
+            canv.restoreState()
 
     doc.addPageTemplates([
         PageTemplate(id="first", onPageEnd=_draft_mark,
                      frames=[Frame(left_m, bottom_m, doc.width, PH - top_m - bottom_m, id="f1")]),
         PageTemplate(id="later", onPage=draw_letterhead, onPageEnd=_draft_mark,
-                     frames=[Frame(left_m, bottom_m, doc.width, (hy - 14 + 6) - bottom_m, id="f2")]),
+                     frames=[Frame(left_m, bottom_m, doc.width, later_top - bottom_m, id="f2")]),
     ])
     return doc, hdr, hdr_h
 
@@ -1772,7 +1803,8 @@ def build_pdf(q, items, jo=None, do=None):
         q = {**dict(q), **{k: src[k] for k in ("remarks", "discount_type", "discount_value",
                                                "subtotal", "discount_amt", "total")}}
     buf = io.BytesIO()
-    doc, header, htop = std_doc(buf, q["company"], f"Delivery Order {do['do_no']}")
+    doc, header, htop = std_doc(buf, q["company"], f"Delivery Order {do['do_no']}",
+                                later_heading="Delivery Order" if do is not None else None)
     st = std_styles()                       # the quotation's text sizes
     base, bold, title, ctr, right, head_c = st["base"], st["bold"], st["title"], st["ctr"], st["right"], st["head_c"]
     desc_st = base
@@ -1839,7 +1871,9 @@ def build_pdf(q, items, jo=None, do=None):
                                   ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
         sign.hAlign = "LEFT"
         sign_h = sign.wrap(doc.width - 12, doc.height)[1]
-        story += [do_t, _GapOrFill(doc, sign_h, min_gap=15 * mm), sign]
+        # the signature lines always sit at the bottom of the last page (on a new page when the items
+        # leave no room for them)
+        story += [do_t, _FillIfFits(sign_h, sign_h, 15 * mm, tight_block_height=sign_h, tight_gap=8), sign]
         doc.build(story)
         buf.seek(0)
         return buf
@@ -3042,6 +3076,7 @@ def job_view(jid):
 
 
 @app.route("/job/<int:jid>/delete", methods=["POST"])
+@admin_delete
 def job_delete(jid):
     db = get_db()
     jo, q, items = load_job(db, jid)
@@ -3345,6 +3380,7 @@ def po_pdf(pid):
 
 
 @app.route("/purchase/<int:pid>/delete", methods=["POST"])
+@admin_delete
 def po_delete(pid):
     db = get_db()
     po, jo, q, items = load_po(db, pid)
@@ -3584,6 +3620,7 @@ def delivery_pdf(did):
 
 
 @app.route("/delivery/<int:did>/delete", methods=["POST"])
+@admin_delete
 def delivery_delete(did):
     db = get_db()
     d, jo, q, items = load_delivery(db, did)
@@ -3915,6 +3952,7 @@ def invoice_pdf(iid):
 
 
 @app.route("/invoice/<int:iid>/delete", methods=["POST"])
+@admin_delete
 def invoice_delete(iid):
     db = get_db()
     inv, d, jo, q, items = load_invoice(db, iid)
@@ -4123,6 +4161,7 @@ def saved_delete(kind, rid):
 
 
 @app.route("/delete/<int:qid>", methods=["POST"])
+@admin_delete
 def delete(qid):
     db = get_db()
     if job_for_quotation(db, qid):
@@ -4301,7 +4340,7 @@ def make_export_routes(kind):
     app.add_url_rule(f"/{slug}/new", f"{kind}_new", edit_view, defaults={"xid": None}, methods=["GET", "POST"])
     app.add_url_rule(f"/{slug}/<int:xid>", f"{kind}_view", edit_view, methods=["GET", "POST"])
     app.add_url_rule(f"/{slug}/<int:xid>/pdf", f"{kind}_pdf", pdf_view)
-    app.add_url_rule(f"/{slug}/<int:xid>/delete", f"{kind}_delete", delete_view, methods=["POST"])
+    app.add_url_rule(f"/{slug}/<int:xid>/delete", f"{kind}_delete", admin_delete(delete_view), methods=["POST"])
 
 
 for _kind in EXPORT_KINDS:
