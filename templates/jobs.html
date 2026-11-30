@@ -26,9 +26,11 @@
           <a class="btn sm" href="{{ url_for('job_pdf', jid=r['id']) }}" target="_blank">PDF</a>
           <a class="btn sm sec" href="{{ url_for('job_view', jid=r['id']) }}">Open</a>
           <a class="btn sm sec" href="{{ url_for('deliver', jid=r['id']) }}">Delivery order</a>
+          {% if g.user and g.user['is_admin'] %}
           <form method="post" action="{{ url_for('job_delete', jid=r['id']) }}" onsubmit="return confirm('Are you sure you want to delete job order {{ r['jo_no'] }}? This cannot be undone.')">
             <button class="btn sm danger" type="submit">Delete</button>
           </form>
+          {% endif %}
         </div></td>
       </tr>
     {% endfor %}
