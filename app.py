@@ -1269,8 +1269,11 @@ class _FillIfFits(Flowable):
     of that page."""
 
     def __init__(self, block_height, first_height, gap, state=None, tight_block_height=None, tight_gap=None,
-                 line_style=None, leading=None):
+                 line_style=None, leading=None, flow_gap=None):
         Flowable.__init__(self)
+        # gap used when only the first part (TOTAL / totals) still fits on the page: small, so it stays on
+        # this page whenever there is room for it, instead of moving to the next page
+        self.flow_gap = gap if flow_gap is None else flow_gap
         self.line_style, self.leading = line_style, leading     # (normal, tight) line spacing of the terms
         self.block_height, self.first_height, self.gap = block_height, first_height, gap
         # 'tight' spacing: when the TOTAL and terms fit on this page only with smaller gaps, the gaps
@@ -1290,6 +1293,8 @@ class _FillIfFits(Flowable):
             self.height = tight_room
         elif avail_h >= self.first_height + self.gap + 6:   # only the TOTAL fits: normal gap, terms run on
             self.height = self.gap
+        elif avail_h >= self.first_height + self.flow_gap + 6:   # it fits with a smaller gap: keep it here
+            self.height = self.flow_gap
         else:
             self.height = avail_h + 1          # not even the TOTAL fits: go on to the next page (see split)
         if self.line_style is not None:        # terms line spacing follows the tight / normal choice
@@ -2061,7 +2066,8 @@ def build_quotation_pdf(q, items):
     tcl.leading = LEAD[0]
     block_h = parts_h + GAPS["total"][0] + terms_h + GAPS["notes"][0]
     tight_h = parts_h + GAPS["total"][1] + terms_tight_h + GAPS["notes"][1]
-    story += [_FillIfFits(block_h, parts_h, GAPS["items"][0], fit, tight_h, GAPS["items"][1], tcl, LEAD),
+    story += [_FillIfFits(block_h, parts_h, GAPS["items"][0], fit, tight_h, GAPS["items"][1], tcl, LEAD,
+                          flow_gap=GAPS["items"][1]),
               KeepTogether(parts), _StateGap(fit, *GAPS["total"])]
     if len(lines) > 6:
         # the heading stays with its first lines, and the last lines stay with the closing notes, so a
@@ -2152,10 +2158,15 @@ def build_invoice_pdf(q, inv, items, jo_no):
     foot.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
                               ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                               ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-    footer_parts = [summ, Spacer(1, 12 * mm), foot]
-    foot_h = sum(f.wrap(doc.width - 12, doc.height)[1] for f in footer_parts)
-    # totals + bank details sit at the bottom of the (last) page, as in the sample
-    story += [_GapOrFill(doc, foot_h, min_gap=10 * mm), KeepTogether(footer_parts)]
+    # totals + bank details sit at the bottom of the page. When they do not fit after the items, the gaps
+    # shrink first; if that is not enough the totals stay under the items and only the bank details
+    # go on to the next page; only when not even the totals fit do both go to the next page.
+    fit = {}
+    summ_h = summ.wrap(STD_W, 800)[1]
+    foot_h = foot.wrap(STD_W, 800)[1]
+    GAP, TIGHT_GAP = 12 * mm, 5 * mm                       # between the totals and the bank details
+    story += [_FillIfFits(summ_h + GAP + foot_h, summ_h, 10 * mm, fit, summ_h + TIGHT_GAP + foot_h, 4, flow_gap=4),
+              summ, _StateGap(fit, GAP, TIGHT_GAP), KeepTogether([foot])]
 
     doc.build(story)
     buf.seek(0)
