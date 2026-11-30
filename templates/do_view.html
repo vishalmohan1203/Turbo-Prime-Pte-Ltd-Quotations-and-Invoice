@@ -87,9 +87,11 @@
     <a class="btn sec" href="{{ url_for('deliveries') }}">Back to delivery orders</a>
   </div>
 </form>
+{% if g.user and g.user['is_admin'] %}
 <form method="post" action="{{ url_for('delivery_delete', did=dlv.id) }}" style="margin-top:12px" onsubmit="return confirm('Delete delivery order {{ dlv.do_no }}? This cannot be undone.')">
   <button class="btn sm danger" type="submit">Delete this delivery order</button>
 </form>
+{% endif %}
 
 <script>
 document.getElementById('saved_address').addEventListener('change', e => {
