@@ -1524,13 +1524,52 @@ STD_TITLE_TOP, STD_TO_TOP = 147.1, 164.2  # where the title and the 'To' block s
 STD_DETAILS_X = 378.2                     # left edge of the No / Date / ... details block
 
 
-def std_doc(buf, company, title, bottom_m=40, later_heading=None, later_block=None):
-    """Page set-up shared by all documents (the quotation's). Returns doc, letterhead flowable, top.
-    later_heading: a title repeated under the letterhead on pages 2, 3, ... (the delivery order's)."""
+def repeat_top(doc, heading, make_block, block_top=None, gap=8, x=None, nudge=1.9):
+    """Pages 2, 3, ... of a document repeat its title and its To + details block (make_block() builds a
+    fresh copy) at the same place as on page 1, and the items continue right below them, where they
+    start on page 1. block_top: where page 1's block starts (pt from the page top); gap: the space
+    page 1 leaves between the block and the item table; x: the block's left edge on the page."""
+    PH = doc.pagesize[1]
+    block_top = STD_TO_TOP if block_top is None else block_top
+    x = STD_LEFT if x is None else x
+    block_h = make_block().wrap(STD_W, 800)[1]
+    doc._repeat = {"heading": heading, "make_block": make_block, "block_h": block_h,
+                   "block_top": block_top, "x": x, "nudge": nudge}
+    later = next(t for t in doc.pageTemplates if t.id == "later")
+    f = later.frames[0]
+    # frames add 6 pt padding at the top: the items then start `gap` below the block, as on page 1
+    top = min(f._y1 + f._height, PH - block_top - block_h - nudge - gap + 6)
+    later.frames[0] = Frame(f._x1, f._y1, f._width, top - f._y1, id="f2")
+
+
+def _draw_repeat(canv, doc):
+    """Draws the repeated title + To/details block on a continuation page (see repeat_top)."""
+    r = getattr(doc, "_repeat", None)
+    if not r:
+        return
+    PH = doc.pagesize[1]
+    title_base = PH - STD_TITLE_TOP - 14.7 * 0.93 - 1.0      # same height as the page-1 title
+    cx = (STD_LEFT + STD_RIGHT) / 2
+    canv.saveState()
+    canv.setFont("Helvetica-Bold", 14.7)
+    canv.setFillColor(NAVY)
+    canv.setStrokeColor(NAVY)
+    canv.drawCentredString(cx, title_base, r["heading"])
+    tw = stringWidth(r["heading"], "Helvetica-Bold", 14.7)
+    canv.setLineWidth(0.9)
+    canv.line(cx - tw / 2, title_base - 2.2, cx + tw / 2, title_base - 2.2)
+    canv.restoreState()
+    blk = r["make_block"]()
+    blk.wrapOn(canv, STD_W, 800)
+    blk.drawOn(canv, r["x"], PH - r["block_top"] - r["block_h"] - r["nudge"])
+
+
+def std_doc(buf, company, title, bottom_m=40):
+    """Page set-up shared by all documents (the quotation's). Returns doc, letterhead flowable, top."""
     hw, hx, htop = STD_HEADER
     left_m = STD_LEFT - 6                                  # frames add 6 pt padding
     doc, hdr, _hh = make_doc(buf, LETTER, left_m, LETTER[0] - STD_RIGHT - 6, htop - 6, bottom_m,
-                             company, title, hw, hx - left_m - 6, later_heading, later_block)
+                             company, title, hw, hx - left_m - 6)
     return doc, hdr, htop
 
 
@@ -1682,8 +1721,7 @@ def pdf_for(row):
     g.pdf_draft = bool(row["is_draft"])
 
 
-def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw=None, hleft=0,
-             later_heading=None, later_block=None):
+def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw=None, hleft=0):
     """Document template shared by all PDFs. Page 1 starts with the letterhead (the first flowable of the
     story, returned as `hdr`); every following page gets the same letterhead drawn at the same place and its
     content starts right below it - so a document that runs to more pages always looks the same.
@@ -1707,31 +1745,10 @@ def make_doc(buf, pagesize, left_m, right_m, top_m, bottom_m, company, title, hw
     hy = PH - top_m - 6 - hdr_h
 
     later_top = hy - 14 + 6                    # top of the content on pages 2, 3, ...
-    if later_heading:                          # e.g. "Delivery Order": repeated under the letterhead
-        title_base = PH - STD_TITLE_TOP - 14.7 * 0.93 - 1.0      # same height as the page-1 title
-        later_top = min(later_top, title_base - 14)
-    block_h = 0
-    if later_block:                            # e.g. the To + details block: repeated under the title
-        block_h = later_block().wrap(doc.width - 12, 800)[1]
-        later_top = min(later_top, PH - STD_TO_TOP - block_h - 3.9)   # items start where page 1's do
 
     def draw_letterhead(canv, _doc):
         canv.drawImage(ImageReader(io.BytesIO(data)), hx, hy, width=hdr_w, height=hdr_h, mask="auto")
-        if later_heading:
-            canv.saveState()
-            canv.setFont("Helvetica-Bold", 14.7)
-            canv.setFillColor(NAVY)
-            canv.setStrokeColor(NAVY)
-            cx = left_m + doc.width / 2
-            canv.drawCentredString(cx, title_base, later_heading)
-            tw = stringWidth(later_heading, "Helvetica-Bold", 14.7)
-            canv.setLineWidth(0.9)
-            canv.line(cx - tw / 2, title_base - 2.2, cx + tw / 2, title_base - 2.2)
-            canv.restoreState()
-        if later_block:                        # at the same place as on page 1
-            blk = later_block()
-            blk.wrapOn(canv, doc.width - 12, 800)
-            blk.drawOn(canv, left_m + 6, PH - STD_TO_TOP - block_h - 1.9)
+        _draw_repeat(canv, doc)
 
     doc.addPageTemplates([
         PageTemplate(id="first", onPageEnd=_draft_mark,
@@ -1768,14 +1785,18 @@ def build_job_pdf(q, items, jo):
                    Paragraph(txt(f"Customer PO No: {q['po_number']}"), base),
                    Paragraph(txt(f"TC Type: {q['tc_type']}"), base),
                    Paragraph(txt(f"Vessel Name: {jo['vessel_name'] or ''}"), base)]
-    info = Table([[Paragraph("To", base), ""],
-                  [Paragraph(txt(q["to_address"]), base), right_block]],
-                 colWidths=[STD_DETAILS_X - STD_LEFT, W - (STD_DETAILS_X - STD_LEFT)])
-    info.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                              ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
-                              ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-    info.hAlign = "LEFT"
-    story = top + [info, Spacer(1, 8)]
+    def make_info():
+        t = Table([[Paragraph("To", base), ""],
+                   [Paragraph(txt(q["to_address"]), base), [Paragraph(p.text, p.style) for p in right_block]]],
+                  colWidths=[STD_DETAILS_X - STD_LEFT, W - (STD_DETAILS_X - STD_LEFT)])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        t.hAlign = "LEFT"
+        return t
+
+    story = top + [make_info(), Spacer(1, 8)]
+    repeat_top(doc, "Job Order", make_info, gap=8)
 
     # '#' | description | spacer | quantity  (the quotation's '#' and description start)
     cw = [20.2, 291.8, 20.0, W - 332.0]
@@ -1855,8 +1876,8 @@ def build_pdf(q, items, jo=None, do=None):
         return t
 
     # pages 2, 3, ... repeat the title and this To + details block above the continuing items
-    doc, header, htop = std_doc(buf, q["company"], f"Delivery Order {do['do_no']}",
-                                later_heading=heading, later_block=make_info)
+    doc, header, htop = std_doc(buf, q["company"], f"Delivery Order {do['do_no']}")
+    repeat_top(doc, heading, make_info, gap=8)
     story = std_top(header, htop, heading, title, STD_W) + [make_info(), Spacer(1, 8)]
 
     if do is not None:
@@ -1923,6 +1944,7 @@ def build_quotation_pdf(q, items):
     def draw_letterhead(canv, _doc):
         canv.drawImage(ImageReader(io.BytesIO(crop[0])), Q_LEFT + hdr_left, 792 - htop - hdr_h,
                        width=hw, height=hdr_h, mask="auto")
+        _draw_repeat(canv, doc)
 
     doc.addPageTemplates([
         PageTemplate(id="first", onPageEnd=_draft_mark,
@@ -1953,16 +1975,21 @@ def build_quotation_pdf(q, items):
              f"Your ref: {q['your_ref'] or ''}", f"TC Type : {q['tc_type'] or ''}",
              f"Vessel Name : {q['vessel_name'] or ''}"]
     left_w = Q_DETAILS_X - Q_LEFT
-    info = Table([[Paragraph("To", base), ""],
-                  [Paragraph(txt(q["to_address"]), base), [Paragraph(txt(l), base) for l in lines]]],
-                 colWidths=[left_w, W - left_w])
-    info.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                              ("LEFTPADDING", (0, 0), (0, -1), 1.8),
-                              ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
-                              ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-    info.hAlign = "LEFT"
-    story.append(info)
+
+    def make_info(detail_lines=tuple(lines)):      # (a copy: 'lines' is reused for the terms below)
+        t = Table([[Paragraph("To", base), ""],
+                   [Paragraph(txt(q["to_address"]), base), [Paragraph(txt(l), base) for l in detail_lines]]],
+                  colWidths=[left_w, W - 12 - left_w])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                               ("LEFTPADDING", (0, 0), (0, -1), 1.8),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        t.hAlign = "LEFT"
+        return t
+
+    story.append(make_info())
     story.append(Spacer(1, 1))                  # the item table starts right under the details block
+    repeat_top(doc, "Quotation", make_info, block_top=TO_TOP, gap=1, x=Q_LEFT)
 
     # ---- item table (only the header row is boxed, as in the sample) ----------------
     rows = [[Paragraph("#", head_c), Paragraph("Item description", bold), Paragraph("Part Num", head_c),
@@ -2071,9 +2098,13 @@ def build_invoice_pdf(q, inv, items, jo_no):
              f"Our JO No : {jo_no}", f"Vessel Name : {inv['vessel_name']}",
              f"Terms : {inv['pay_terms']}", f"Location : {inv['location']}"]
     right_w = max(stringWidth(t, "Helvetica", 10) for t in lines)
-    info = to_and_details(inv["to_address"] or q["to_address"], "<br/>".join(txt(t) for t in lines), right_w, base)
-    info.hAlign = "LEFT"
-    story += [info, Spacer(1, 8)]
+    def make_info():
+        t = to_and_details(inv["to_address"] or q["to_address"], "<br/>".join(txt(t) for t in lines), right_w, base)
+        t.hAlign = "LEFT"
+        return t
+
+    story += [make_info(), Spacer(1, 8)]
+    repeat_top(doc, "Tax Invoice", make_info, gap=8)
 
     # ---- Item table: # | Item description | Part Num | Quantity | Unit Price | Total Price ----
     widths = Q_COLS                         # the quotation's columns
@@ -2175,15 +2206,21 @@ def build_po_pdf(q, po, items):
     story = [NextPageTemplate("later"), hdr, Spacer(1, max(1, TITLE_TOP - (htop + _stack_height([hdr], W)))),
              Paragraph("<u>Purchase Order</u>", title)]
     story.append(Spacer(1, max(1, DETAILS_TOP - 14 - (htop + _stack_height(story, W)))))
-    info = Table([[Paragraph("To", base), ""],
-                  [Paragraph(txt(po["to_address"]), base), [Paragraph(txt(l), base) for l in lines]]],
-                 colWidths=[434.7 - 61.7, W - (434.7 - 30)])
-    info.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                              ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
-                              ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-    info.hAlign = "LEFT"
-    story.append(_Indent(info, 61.7 - 30))
-    story.append(Spacer(1, max(10, TABLE_TOP - (htop + _stack_height(story, W)))))
+    def make_info():
+        t = Table([[Paragraph("To", base), ""],
+                   [Paragraph(txt(po["to_address"]), base), [Paragraph(txt(l), base) for l in lines]]],
+                  colWidths=[434.7 - 61.7, W - (434.7 - 30)])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        t.hAlign = "LEFT"
+        return t
+
+    block_top = htop + _stack_height(story, W)            # where the block starts on page 1
+    story.append(_Indent(make_info(), 61.7 - 30))
+    po_gap = max(10, TABLE_TOP - (htop + _stack_height(story, W)))
+    story.append(Spacer(1, po_gap))
+    repeat_top(doc, "Purchase Order", make_info, block_top=block_top, gap=po_gap, x=61.7, nudge=0)
 
     rows = [[Paragraph("#", head_c), Paragraph("Item description", bold), Paragraph("Part No", head_c),
              Paragraph("Quantity", head_c), Paragraph("Unit Price", bold), Paragraph("Total Price", head_r)]]
@@ -2285,15 +2322,20 @@ def build_export_pdf(kind, row, items):
              f"TC Type : {row['tc_type'] or ''}", f"Vessel Name : {row['vessel_name'] or ''}",
              f"Customer PO No : {row['po_no'] or ''}"]
     left_w = STD_DETAILS_X - STD_LEFT
-    info = Table([[Paragraph("To", bold), ""],
-                  [Paragraph(txt(row["to_address"]), base), [Paragraph(txt(l), base) for l in lines]
-                   + [Paragraph(f"<b>{escape(DO_BANNER)}</b>", base)]]],              # bold line under the PO no
-                 colWidths=[left_w, W - left_w])
-    info.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                              ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
-                              ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-    info.hAlign = "LEFT"
-    story = std_top(header, htop, K["title"], title, W) + [info, Spacer(1, 12)]
+
+    def make_info():
+        t = Table([[Paragraph("To", bold), ""],
+                   [Paragraph(txt(row["to_address"]), base), [Paragraph(txt(l), base) for l in lines]
+                    + [Paragraph(f"<b>{escape(DO_BANNER)}</b>", base)]]],              # bold line under the PO no
+                  colWidths=[left_w, W - left_w])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        t.hAlign = "LEFT"
+        return t
+
+    story = std_top(header, htop, K["title"], title, W) + [make_info(), Spacer(1, 12)]
+    repeat_top(doc, K["title"], make_info, gap=12)
 
     if K["prices"]:
         cols = Q_COLS                        # the quotation's columns
@@ -2365,13 +2407,18 @@ def build_pl_pdf(row, items):
              f"TC Type : {row['tc_type'] or ''}", f"Vessel Name : {row['vessel_name'] or ''}",
              f"PO No : {row['po_no'] or ''}"]
     left_w = STD_DETAILS_X - STD_LEFT
-    info = Table([[Paragraph(txt(row["to_address"]), base), Paragraph("<br/>".join(txt(l) for l in lines)
-                                                                 + f"<br/><b>{escape(DO_BANNER)}</b>", base)]],
-                 colWidths=[left_w, STD_W - left_w])
-    info.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                              ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
-                              ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-    info.hAlign = "LEFT"
+
+    def make_info():
+        """'To' line, then the address (left) and the details (right), as one block."""
+        t = Table([[Paragraph("To", bold), ""],
+                   [Paragraph(txt(row["to_address"]), base), Paragraph("<br/>".join(txt(l) for l in lines)
+                                                                       + f"<br/><b>{escape(DO_BANNER)}</b>", base)]],
+                  colWidths=[left_w, STD_W - left_w])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        t.hAlign = "LEFT"
+        return t
 
     rows = [[Paragraph("#", head_c), Paragraph("Item description", bold), Paragraph("Part No", head_c),
              Paragraph("Quantity", head_c)]]
@@ -2393,7 +2440,8 @@ def build_pl_pdf(row, items):
     for l in (row["dimensions"] or "").replace("\r", "").split("\n"):
         foot.append(Paragraph(txt(l), ind) if l.strip() else Spacer(1, 6))
     story = std_top(header, htop, "Packing List", title, STD_W) + [
-        Paragraph("To", bold), info, Spacer(1, 12), items_t, KeepTogether(foot)]
+        make_info(), Spacer(1, 12), items_t, KeepTogether(foot)]
+    repeat_top(doc, "Packing List", make_info, gap=12)
     doc.build(story)
     buf.seek(0)
     return buf
