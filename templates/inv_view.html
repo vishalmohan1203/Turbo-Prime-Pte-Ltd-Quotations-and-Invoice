@@ -100,9 +100,11 @@
     <a class="btn sec" href="{{ url_for('invoices') }}">Back to tax invoices</a>
   </div>
 </form>
+{% if g.user and g.user['is_admin'] %}
 <form method="post" action="{{ url_for('invoice_delete', iid=inv.id) }}" style="margin-top:12px" onsubmit="return confirm('Delete tax invoice {{ inv.inv_no }}? This cannot be undone.')">
   <button class="btn sm danger" type="submit">Delete this tax invoice</button>
 </form>
+{% endif %}
 
 <script>
 document.getElementById('saved_address').addEventListener('change', e => {
