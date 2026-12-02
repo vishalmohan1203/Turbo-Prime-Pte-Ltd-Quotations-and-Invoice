@@ -94,6 +94,11 @@
     </div>
   </div>
 
+  <div class="card">
+    <label for="remarks">Remarks</label>
+    <textarea id="remarks" name="remarks" rows="4" placeholder="Anything to be noted - printed after the totals on the PDF (leave empty for none)">{{ inv.remarks or '' }}</textarea>
+  </div>
+
   <div class="actions">
     <button class="btn" type="submit">{{ "Save & finalise" if inv.is_draft else "Save tax invoice" }}</button>
     {% if inv.is_draft %}<button class="btn sec" type="submit" name="save_as" value="draft" formnovalidate title="Saves everything typed so far - you can open it later and continue">Save as Draft</button>{% endif %}
