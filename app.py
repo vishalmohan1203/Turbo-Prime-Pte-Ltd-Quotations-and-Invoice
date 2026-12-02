@@ -895,6 +895,7 @@ def init_db():
                                 ("job_orders", "vessel_name", "TEXT NOT NULL DEFAULT ''"),
                                 ("invoices", "bank_currency", "TEXT NOT NULL DEFAULT ''"),
                                 ("invoices", "to_address", "TEXT NOT NULL DEFAULT ''"),
+                                ("invoices", "remarks", "TEXT NOT NULL DEFAULT ''"),   # printed after the totals
                                 # a delivery order's own editable To address / TC type (NULL = the quotation's)
                                 ("delivery_orders", "to_address", "TEXT"),
                                 ("delivery_orders", "tc_type", "TEXT"),
@@ -2161,6 +2162,16 @@ def build_invoice_pdf(q, inv, items, jo_no):
     # totals + bank details sit at the bottom of the page. When they do not fit after the items, the gaps
     # shrink first; if that is not enough the totals stay under the items and only the bank details
     # go on to the next page; only when not even the totals fit do both go to the next page.
+    rem_text = (inv["remarks"] if "remarks" in inv.keys() else "") or ""
+    if rem_text.strip():                    # Remarks: right under the totals, kept with them
+        rem_t = Table([[Paragraph("Remarks:", bold)], [Paragraph(styled(rem_text.strip()), base)]], colWidths=[STD_W])
+        rem_t.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                   ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                                   ("TOPPADDING", (0, 0), (0, 0), 8)]))
+        summ = Table([[summ], [rem_t]], colWidths=[STD_W])
+        summ.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+        summ.hAlign = "LEFT"
     fit = {}
     summ_h = summ.wrap(STD_W, 800)[1]
     foot_h = foot.wrap(STD_W, 800)[1]
@@ -2654,6 +2665,7 @@ XLSX_LISTS = {
         ("GST", lambda r: _num(r["gst_amt"]), "money"),
         ("Total", lambda r: _num(r["total"]), "money"),
         ("Status", _status, "text"),
+        ("Remarks", lambda r: ((r["remarks"] if "remarks" in r.keys() else "") or "").replace("\r", ""), "text"),
         ("Full Address", lambda r: (r["to_address"] or "").replace("\r", ""), "text")]),
     "purchase_orders": ("Purchase Orders", "Supplier", [
         ("PO No", lambda r: r["po_no"], "text"),
@@ -3964,7 +3976,8 @@ def invoice_view(iid):
         if draft:
             errors, dt = draft_errors(errors), draft_date(dt)
         if not errors:
-            db.execute("UPDATE invoices SET to_address = ?, is_draft = ? WHERE id = ?", (to_addr, int(draft), iid))
+            db.execute("UPDATE invoices SET to_address = ?, is_draft = ?, remarks = ? WHERE id = ?",
+                       (to_addr, int(draft), f.get("remarks", "").strip(), iid))
             if to_addr:
                 remember_address(db, to_addr)
             db.execute(
@@ -3993,6 +4006,7 @@ def invoice_view(iid):
         for e in errors:
             flash(e, "err")
         shown = dict(inv)
+        shown.update(remarks=f.get("remarks", ""))
         shown.update(to_address=f.get("to_address", ""), inv_no=no, inv_date=dt, po_number=f.get("po_number", ""), vessel_name=f.get("vessel_name", ""),
                      pay_terms=f.get("pay_terms", ""), location=f.get("location", ""),
                      discount_type=m["discount_type"], discount_value=f.get("discount_value", "0"),
