@@ -41,6 +41,7 @@
     <table id="items">
       <thead><tr>
         <th style="width:44px">#</th><th>Item description *</th>
+        <th style="width:150px">Part No</th>
         <th style="width:90px" class="num">Quantity *</th><th style="width:40px"></th>
       </tr></thead>
       <tbody></tbody>
@@ -74,7 +75,7 @@
 
   <div class="card">
     <label>Terms &amp; Conditions (from the quotation)</label>
-    <div style="white-space:pre-line">{{ q['terms'] }}</div>
+    <div style="white-space:pre-line">{{ q['terms']|styled }}</div>
   </div>
 
   <div class="actions">
@@ -94,8 +95,9 @@ function addRow(it = {}) {
   tr.innerHTML = `
     <td class="sno"></td>
     <td><textarea name="description" rows="6">${esc(it.description)}</textarea></td>
+    <td><input name="part_no" value="${esc(it.part_no)}"></td>
     <td><input name="qty" type="number" step="any" min="0" class="num" value="${esc(it.qty)}"></td>
-    <td><input type="hidden" name="part_no" value="${esc(it.part_no)}"><input type="hidden" name="unit_price" value="${esc(it.unit_price ?? 0)}"><button type="button" class="btn sm danger rm" title="Remove">&times;</button></td>`;
+    <td><input type="hidden" name="unit_price" value="${esc(it.unit_price ?? 0)}"><button type="button" class="btn sm danger rm" title="Remove">&times;</button></td>`;
   tbody.appendChild(tr);
   recalc();
 }
