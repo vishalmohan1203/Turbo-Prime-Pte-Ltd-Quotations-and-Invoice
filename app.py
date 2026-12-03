@@ -1804,17 +1804,18 @@ def build_job_pdf(q, items, jo):
     story = top + [make_info(), Spacer(1, 8)]
     repeat_top(doc, "Job Order", make_info, gap=8)
 
-    # '#' | description | spacer | quantity  (the quotation's '#' and description start)
-    cw = [20.2, 291.8, 20.0, W - 332.0]
-    rows = [[Paragraph("#", bold), Paragraph("Item description", bold), "", Paragraph("Quantity", head_c)]]
+    # '#' | description | part no | quantity  (the quotation's '#' and description start)
+    cw = [20.2, 251.8, 110.0, W - 382.0]
+    rows = [[Paragraph("#", bold), Paragraph("Item description", bold), Paragraph("Part No", head_c),
+             Paragraph("Quantity", head_c)]]
     for it in items:
-        rows.append([Paragraph(txt(it["sno"]), desc_st), Paragraph(rich(it["description"]), desc_st), "",
+        rows.append([Paragraph(txt(it["sno"]), desc_st), Paragraph(rich(it["description"]), desc_st),
+                     Paragraph(txt(it["part_no"] if "part_no" in it.keys() else ""), ctr),
                      Paragraph(fmt_qty(it["qty"]), ctr)])
     t = Table(rows, colWidths=cw, repeatRows=1)
     style = [("BOX", (0, 0), (-1, 0), 0.8, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP"),
              ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
              ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]
-    style += [("SPAN", (1, r), (2, r)) for r in range(1, len(rows))]   # long descriptions use cols 2-3
     t.setStyle(TableStyle(style))
     t.hAlign = "LEFT"
     story.append(t)
@@ -3087,8 +3088,8 @@ def jobs():
     args = [active_company()["key"]]
     if search:
         sql += (" AND (j.jo_no LIKE ? OR j.po_number LIKE ? OR q.to_address LIKE ? "
-                "OR CAST(q.quote_no AS TEXT) LIKE ?)")
-        args += [f"%{search}%"] * 4
+                "OR CAST(q.quote_no AS TEXT) LIKE ? OR j.vessel_name LIKE ?)")
+        args += [f"%{search}%"] * 5
     rows = db.execute(sql + " ORDER BY j.id DESC", args).fetchall()
     if wants_xlsx():
         return list_xlsx(XLSX_LISTS["jobs"], rows, search)
