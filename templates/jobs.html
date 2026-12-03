@@ -5,7 +5,7 @@
   <div class="toolbar">
     <h2 style="margin:0">Job Orders</h2>
     <form method="get" style="display:flex;gap:8px;max-width:520px;width:100%">
-      <input name="q" value="{{ search }}" placeholder="Search job order, PO, customer…">
+      <input name="q" value="{{ search }}" placeholder="Search job order, PO, customer, vessel…">
       <button class="btn sec" type="submit">Search</button>
       <a class="btn sec" href="{{ url_for(request.endpoint, q=search or None, format='xlsx') }}" style="white-space:nowrap"
          title="Download this list (as shown, after any search) as an Excel file, with a per-customer summary sheet">Download Excel</a>
@@ -13,7 +13,7 @@
   </div>
   {% if rows %}
   <table class="sortable" data-sort-key="{{ request.path }}">
-    <thead><tr><th>Job order no</th><th>Date</th><th>To</th><th>Customer PO No.</th><th>Quotation</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Job order no</th><th>Date</th><th>To</th><th>Customer PO No.</th><th>Vessel Name</th><th>Quotation</th><th>Actions</th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr>
@@ -21,6 +21,7 @@
         <td>{{ r['jo_date']|dmy }}</td>
         <td>{{ r['to_address'].splitlines()[0] if r['to_address'] else '' }}</td>
         <td>{{ r['po_number'] or '—' }}</td>
+        <td>{{ r['vessel_name'] or '—' }}</td>
         <td><a href="{{ url_for('view', qid=r['quotation_id']) }}">{{ r['quote_no'] }}</a></td>
         <td><div class="actions">
           <a class="btn sm" href="{{ url_for('job_pdf', jid=r['id']) }}" target="_blank">PDF</a>
