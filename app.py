@@ -2637,6 +2637,7 @@ XLSX_LISTS = {
         ("Customer", lambda r: _first_line(r["to_address"]), "text"),
         ("Customer PO No", lambda r: r["po_number"] or "", "text"),
         ("Vessel Name", lambda r: r["vessel_name"] or "", "text"),
+        ("TC Type", lambda r: r["tc_type"] or "", "text"),
         ("Quotation No", lambda r: r["quote_no"], "text"),
         ("Currency", lambda r: r["currency"] or "", "text"),
         ("Total", lambda r: _num(r["total"]), "money"),
@@ -2648,6 +2649,7 @@ XLSX_LISTS = {
         ("Customer", lambda r: _first_line(r["to_address"]), "text"),
         ("Customer PO No", lambda r: r["po_number"] or "", "text"),
         ("Vessel Name", lambda r: r["vessel_name"] or "", "text"),
+        ("TC Type", lambda r: r["tc_type"] or "", "text"),
         ("Shipper Name", lambda r: r["shipper_name"] or "", "text"),
         ("Job Order", lambda r: r["jo_no"] or "", "text"),
         ("Status", _status, "text"),
@@ -2658,6 +2660,7 @@ XLSX_LISTS = {
         ("Customer", lambda r: _first_line(r["to_address"]), "text"),
         ("Customer PO No", lambda r: r["po_number"] or "", "text"),
         ("Vessel Name", lambda r: r["vessel_name"] or "", "text"),
+        ("TC Type", lambda r: r["tc_type"] or "", "text"),
         ("Delivery Order", lambda r: r["do_no"] or "", "text"),
         ("Job Order", lambda r: r["jo_no"] or "", "text"),
         ("Currency", lambda r: r["currency"] or "", "text"),
@@ -2673,6 +2676,7 @@ XLSX_LISTS = {
         ("Date", lambda r: _xl_date(r["po_date"]), "date"),
         ("Supplier", lambda r: _first_line(r["to_address"]), "text"),
         ("Your Ref", lambda r: r["your_ref"] or "", "text"),
+        ("TC Type", lambda r: r["tc_type"] or "", "text"),
         ("Job Order", lambda r: r["jo_no"] or "", "text"),
         ("Currency", lambda r: r["currency"] or "", "text"),
         ("Sub Total", lambda r: _num(r["subtotal"]), "money"),
@@ -2690,6 +2694,7 @@ def _export_columns(K):
             ("Customer", lambda r: _first_line(r["to_address"]), "text"),
             ("Customer PO No", lambda r: r["po_no"] or "", "text"),
             ("Vessel Name", lambda r: r["vessel_name"] or "", "text"),
+            ("TC Type", lambda r: r["tc_type"] or "", "text"),
             ("Shipper Name", lambda r: r["shipper_name"] or "", "text")]
     if K["prices"]:
         cols += [("Currency", lambda r: r["currency"] or "", "text"), ("Total", lambda r: _num(r["total"]), "money")]
@@ -2822,8 +2827,8 @@ def index():
     args = [active_company()["key"]]
     if search:
         sql += (" AND (CAST(q.quote_no AS TEXT) LIKE ? OR q.to_address LIKE ? "
-                "OR q.your_ref LIKE ? OR j.jo_no LIKE ? OR q.vessel_name LIKE ?)")
-        args += [f"%{search}%"] * 5
+                "OR q.your_ref LIKE ? OR j.jo_no LIKE ? OR q.vessel_name LIKE ? OR q.tc_type LIKE ?)")
+        args += [f"%{search}%"] * 6
     rows = db.execute(sql + " ORDER BY q.id DESC", args).fetchall()
     if wants_xlsx():
         return list_xlsx(XLSX_LISTS["quotations"], rows, search)
@@ -3083,13 +3088,13 @@ def po_change_message(old_po, new_po, n_do, kept_do, n_inv, kept_inv):
 def jobs():
     db = get_db()
     search = request.args.get("q", "").strip()
-    sql = ("SELECT j.*, q.quote_no, q.to_address, q.currency FROM job_orders j "
+    sql = ("SELECT j.*, q.quote_no, q.to_address, q.currency, q.tc_type FROM job_orders j "
            "JOIN quotations q ON q.id = j.quotation_id WHERE q.company = ?")
     args = [active_company()["key"]]
     if search:
         sql += (" AND (j.jo_no LIKE ? OR j.po_number LIKE ? OR q.to_address LIKE ? "
-                "OR CAST(q.quote_no AS TEXT) LIKE ? OR j.vessel_name LIKE ?)")
-        args += [f"%{search}%"] * 5
+                "OR CAST(q.quote_no AS TEXT) LIKE ? OR j.vessel_name LIKE ? OR q.tc_type LIKE ?)")
+        args += [f"%{search}%"] * 6
     rows = db.execute(sql + " ORDER BY j.id DESC", args).fetchall()
     if wants_xlsx():
         return list_xlsx(XLSX_LISTS["jobs"], rows, search)
@@ -3396,8 +3401,8 @@ def purchase_orders():
            "LEFT JOIN job_orders j ON j.id = p.job_id WHERE p.company = ?")
     args = [active_company()["key"]]
     if search:
-        sql += " AND (p.po_no LIKE ? OR j.jo_no LIKE ? OR p.to_address LIKE ? OR p.your_ref LIKE ?)"
-        args += [f"%{search}%"] * 4
+        sql += " AND (p.po_no LIKE ? OR j.jo_no LIKE ? OR p.to_address LIKE ? OR p.your_ref LIKE ? OR p.tc_type LIKE ?)"
+        args += [f"%{search}%"] * 5
     rows = db.execute(sql + " ORDER BY p.id DESC", args).fetchall()
     if wants_xlsx():
         return list_xlsx(XLSX_LISTS["purchase_orders"], rows, search)
@@ -3602,7 +3607,10 @@ def deliver(jid):
 def deliveries():
     db = get_db()
     search = request.args.get("q", "").strip()
-    sql = ("SELECT d.*, j.jo_no, COALESCE(d.to_address, q.to_address) AS to_address, q.currency "
+    # the shown To / TC type first: sqlite3.Row returns the first column of a name, and d.* has its own
+    # (NULL until edited on the delivery order)
+    sql = ("SELECT COALESCE(d.to_address, q.to_address) AS to_address, COALESCE(d.tc_type, q.tc_type) AS tc_type, "
+           "d.*, j.jo_no, q.currency "
            "FROM delivery_orders d "
            "JOIN job_orders j ON j.id = d.job_id JOIN quotations q ON q.id = j.quotation_id "
            "WHERE q.company = ?")
@@ -3610,8 +3618,8 @@ def deliveries():
     if search:
         sql += (" AND (d.do_no LIKE ? OR j.jo_no LIKE ? OR d.po_number LIKE ? "
                 "OR COALESCE(d.to_address, q.to_address) LIKE ? "
-                "OR d.vessel_name LIKE ? OR d.shipper_name LIKE ?)")
-        args += [f"%{search}%"] * 6
+                "OR d.vessel_name LIKE ? OR d.shipper_name LIKE ? OR COALESCE(d.tc_type, q.tc_type) LIKE ?)")
+        args += [f"%{search}%"] * 7
     rows = db.execute(sql + " ORDER BY d.id DESC", args).fetchall()
     if wants_xlsx():
         return list_xlsx(XLSX_LISTS["deliveries"], rows, search)
@@ -3931,16 +3939,17 @@ def invoice_new(did):
 def invoices():
     db = get_db()
     search = request.args.get("q", "").strip()
-    sql = ("SELECT i.*, d.do_no, d.id AS do_id, j.jo_no, COALESCE(NULLIF(i.to_address, ''), q.to_address) AS to_address, "
-           "q.currency "
+    # the shown To / TC type first (sqlite3.Row returns the first column of a name; i.* has its own To)
+    sql = ("SELECT COALESCE(NULLIF(i.to_address, ''), q.to_address) AS to_address, "
+           "COALESCE(d.tc_type, q.tc_type) AS tc_type, i.*, d.do_no, d.id AS do_id, j.jo_no, q.currency "
            "FROM invoices i JOIN delivery_orders d ON d.id = i.delivery_id "
            "JOIN job_orders j ON j.id = d.job_id JOIN quotations q ON q.id = j.quotation_id "
            "WHERE q.company = ?")
     args = [active_company()["key"]]
     if search:
         sql += (" AND (i.inv_no LIKE ? OR d.do_no LIKE ? OR j.jo_no LIKE ? OR i.po_number LIKE ? "
-                "OR q.to_address LIKE ? OR i.vessel_name LIKE ?)")
-        args += [f"%{search}%"] * 6
+                "OR q.to_address LIKE ? OR i.vessel_name LIKE ? OR COALESCE(d.tc_type, q.tc_type) LIKE ?)")
+        args += [f"%{search}%"] * 7
     rows = db.execute(sql + " ORDER BY i.id DESC", args).fetchall()
     if wants_xlsx():
         return list_xlsx(XLSX_LISTS["invoices"], rows, search)
@@ -4312,8 +4321,8 @@ def make_export_routes(kind):
         sql = f"SELECT * FROM {table} WHERE company = ?"
         args = [active_company()["key"]]
         if search:
-            sql += f" AND ({K['no']} LIKE ? OR to_address LIKE ? OR po_no LIKE ? OR vessel_name LIKE ?)"
-            args += [f"%{search}%"] * 4
+            sql += f" AND ({K['no']} LIKE ? OR to_address LIKE ? OR po_no LIKE ? OR vessel_name LIKE ? OR tc_type LIKE ?)"
+            args += [f"%{search}%"] * 5
         rows = db.execute(sql + " ORDER BY id DESC", args).fetchall()
         if wants_xlsx():
             return list_xlsx(_export_columns(K), rows, search)
