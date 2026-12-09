@@ -5,7 +5,7 @@
   <div class="toolbar">
     <h2 style="margin:0">Tax Invoices</h2>
     <form method="get" style="display:flex;gap:8px;max-width:520px;width:100%">
-      <input name="q" value="{{ search }}" placeholder="Search invoice, delivery order, job order, PO, vessel, customer…">
+      <input name="q" value="{{ search }}" placeholder="Search invoice, delivery order, job order, PO, vessel, T/C type, customer…">
       <button class="btn sec" type="submit">Search</button>
       <a class="btn sec" href="{{ url_for(request.endpoint, q=search or None, format='xlsx') }}" style="white-space:nowrap"
          title="Download this list (as shown, after any search) as an Excel file, with a per-customer summary sheet">Download Excel</a>
@@ -13,7 +13,7 @@
   </div>
   {% if rows %}
   <table class="sortable" data-sort-key="{{ request.path }}">
-    <thead><tr><th>Invoice no</th><th>Date</th><th>To</th><th>Customer PO No.</th><th>Vessel</th><th>Delivery order</th><th class="num">Total</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Invoice no</th><th>Date</th><th>To</th><th>Customer PO No.</th><th>Vessel</th><th>T/C Type</th><th>Delivery order</th><th class="num">Total</th><th>Actions</th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr>
@@ -22,6 +22,7 @@
         <td>{{ r['to_address'].splitlines()[0] if r['to_address'] else '' }}</td>
         <td>{{ r['po_number'] or '—' }}</td>
         <td>{{ r['vessel_name'] or '—' }}</td>
+        <td>{{ r['tc_type'] or '—' }}</td>
         <td><a href="{{ url_for('delivery_view', did=r['do_id']) }}">{{ r['do_no'] }}</a></td>
         <td class="num" style="white-space:nowrap">{{ r['currency'] }} {{ r['total']|money }}</td>
         <td><div class="actions">
