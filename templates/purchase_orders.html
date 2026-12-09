@@ -5,7 +5,7 @@
   <div class="toolbar" style="display:grid;grid-template-columns:1fr auto 1fr;align-items:center">
     <h2 style="margin:0">Purchase Orders</h2>
     <form method="get" style="display:flex;gap:8px;width:520px;max-width:100%">
-      <input name="q" value="{{ search }}" placeholder="Search PO no, job order, supplier, ref…">
+      <input name="q" value="{{ search }}" placeholder="Search PO no, job order, supplier, ref, T/C type…">
       <button class="btn sec" type="submit">Search</button>
       <a class="btn sec" href="{{ url_for(request.endpoint, q=search or None, format='xlsx') }}" style="white-space:nowrap"
          title="Download this list (as shown, after any search) as an Excel file, with a per-customer summary sheet">Download Excel</a>
@@ -15,7 +15,7 @@
   {% if rows %}
   {% set has_jobs = rows|selectattr('jo_id')|list|length > 0 %}
   <table class="sortable" data-sort-key="{{ request.path }}">
-    <thead><tr><th>PO no</th><th>Date</th><th>Supplier</th><th>Your ref</th>{% if has_jobs %}<th>Job order</th>{% endif %}<th class="num">Total</th><th>Actions</th></tr></thead>
+    <thead><tr><th>PO no</th><th>Date</th><th>Supplier</th><th>Your ref</th><th>T/C Type</th>{% if has_jobs %}<th>Job order</th>{% endif %}<th class="num">Total</th><th>Actions</th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr>
@@ -23,6 +23,7 @@
         <td>{{ r['po_date']|dmy }}</td>
         <td>{{ r['to_address'].splitlines()[0] if r['to_address'] else '' }}</td>
         <td>{{ r['your_ref'] or '—' }}</td>
+        <td>{{ r['tc_type'] or '—' }}</td>
         {% if has_jobs %}<td>{% if r['jo_id'] %}<a href="{{ url_for('job_view', jid=r['jo_id']) }}">{{ r['jo_no'] }}</a>{% else %}<span class="muted">Stand-alone</span>{% endif %}</td>{% endif %}
         <td class="num" style="white-space:nowrap">{{ r['currency'] }} {{ r['total']|money }}</td>
         <td><div class="actions">
