@@ -1270,8 +1270,11 @@ class _FillIfFits(Flowable):
     of that page."""
 
     def __init__(self, block_height, first_height, gap, state=None, tight_block_height=None, tight_gap=None,
-                 line_style=None, leading=None, flow_gap=None):
+                 line_style=None, leading=None, flow_gap=None, inner=None):
         Flowable.__init__(self)
+        # inner = (normal, smallest) gap inside the block: when given, tightening shrinks that gap only as
+        # much as needed (read by _StateGap through state['inner']) instead of straight to the smallest
+        self.inner = inner
         # gap used when only the first part (TOTAL / totals) still fits on the page: small, so it stays on
         # this page whenever there is room for it, instead of moving to the next page
         self.flow_gap = gap if flow_gap is None else flow_gap
@@ -1287,11 +1290,16 @@ class _FillIfFits(Flowable):
         room = avail_h - self.block_height - 6
         tight_room = avail_h - self.tight_block_height - 6
         self.state["tight"] = False
+        self.state.pop("inner", None)
         if room >= self.gap:                   # TOTAL + terms fit: fill the space, they sit at the bottom
             self.height = room
         elif tight_room >= self.tight_gap:     # they fit only with smaller gaps: tighten
             self.state["tight"] = True
             self.height = tight_room
+            if self.inner is not None:
+                extra = max(0, min(tight_room - self.tight_gap, self.inner[0] - self.inner[1]))
+                self.height = tight_room - extra
+                self.state["inner"] = self.inner[1] + extra
         elif avail_h >= self.first_height + self.gap + 6:   # only the TOTAL fits: normal gap, terms run on
             self.height = self.gap
         elif avail_h >= self.first_height + self.flow_gap + 6:   # it fits with a smaller gap: keep it here
@@ -1317,7 +1325,7 @@ class _StateGap(Flowable):
         self.state, self.normal, self.tight = state, normal, tight
 
     def wrap(self, avail_w, avail_h):
-        self.height = self.tight if self.state.get("tight") else self.normal
+        self.height = (self.state.get("inner", self.tight) if self.state.get("tight") else self.normal)
         return avail_w, min(self.height, max(avail_h, 0))
 
     def draw(self):
@@ -1726,6 +1734,29 @@ class _PoFootGap(Flowable):
         pass
 
 
+class _FlexKeep(Flowable):
+    """A closing block (totals, dimensions, remarks heading...) kept together: with its normal gaps when
+    it fits on the rest of the page, else with its smaller gaps (`tight`), and only when neither fits
+    moved as a whole to the next page (where the normal gaps are used)."""
+
+    def __init__(self, normal, tight):
+        Flowable.__init__(self)
+        self.normal, self.tight = normal, tight
+
+    def wrap(self, avail_w, avail_h):
+        return avail_w, avail_h + 1            # always placed through split(), which picks the version
+
+    def split(self, avail_w, avail_h):
+        for version in (self.normal, self.tight):
+            if _stack_height(version, avail_w) <= avail_h:
+                return list(version)           # all of it fits here
+        # moves on to the next page (or splits there if larger than a page)
+        return KeepTogether(self.normal).splitOn(self.canv, avail_w, avail_h)
+
+    def draw(self):
+        pass
+
+
 class _PoInnerGap(Flowable):
     """The gap above a purchase order's note, as chosen by _PoFootGap."""
 
@@ -1864,7 +1895,12 @@ def build_job_pdf(q, items, jo):
     t.hAlign = "LEFT"
     story.append(t)
     if (q["remarks"] or "").strip():
-        story += [Spacer(1, 24), Paragraph("Remarks:", rem), Paragraph(styled(q["remarks"]), rem)]
+        # one paragraph per line, so the remarks can run on line by line; 'Remarks:' always stays with
+        # its first two lines, and the gap above shrinks before they move to the next page
+        lines = [Paragraph(l, rem) if plain_text(l).strip() else Spacer(1, rem.leading)
+                 for l in styled_lines(q["remarks"].rstrip())]
+        head = [Paragraph("Remarks:", rem)] + lines[:2]
+        story += [_FlexKeep([Spacer(1, 24)] + head, [Spacer(1, 6)] + head)] + lines[2:]
     doc.build(story)
     buf.seek(0)
     return buf
@@ -2220,8 +2256,9 @@ def build_invoice_pdf(q, inv, items, jo_no):
     fit = {}
     summ_h = summ.wrap(STD_W, 800)[1]
     foot_h = foot.wrap(STD_W, 800)[1]
-    GAP, TIGHT_GAP = 12 * mm, 5 * mm                       # between the totals and the bank details
-    story += [_FillIfFits(summ_h + GAP + foot_h, summ_h, 10 * mm, fit, summ_h + TIGHT_GAP + foot_h, 4, flow_gap=4),
+    GAP, TIGHT_GAP = 12 * mm, 6                       # between the totals and the bank details
+    story += [_FillIfFits(summ_h + GAP + foot_h, summ_h, 10 * mm, fit, summ_h + TIGHT_GAP + foot_h, 4, flow_gap=4,
+                          inner=(5 * mm, TIGHT_GAP)),
               summ, _StateGap(fit, GAP, TIGHT_GAP), KeepTogether([foot])]
 
     doc.build(story)
@@ -2434,7 +2471,8 @@ def build_export_pdf(kind, row, items):
     items_t.hAlign = "LEFT"
     story.append(items_t)
 
-    foot = [Spacer(1, 26), Paragraph(f"<b>Customer PO No : </b>{txt(row['po_no'])}", ind)]
+    po_line = Paragraph(f"<b>Customer PO No : </b>{txt(row['po_no'])}", ind)
+    foot, tight = [Spacer(1, 26), po_line], [Spacer(1, 8), po_line]
     if K["prices"]:
         cw = [sum(cols[:3]), cols[3] + cols[4], cols[5]]     # 'Total(SGD)' on one line
         total_t = Table([["", Paragraph(f"<b>Total({txt(row['currency'])})</b>", right),
@@ -2444,10 +2482,14 @@ def build_export_pdf(kind, row, items):
                                      ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
         total_t.hAlign = "LEFT"
         foot += [Spacer(1, 22), total_t]
-    foot += [Spacer(1, 24), Paragraph("Dimensions and Weight :", ind)]
+        tight += [Spacer(1, 6), total_t]
+    dims = [Paragraph("Dimensions and Weight :", ind)]
     for l in (row["dimensions"] or "").replace("\r", "").split("\n"):
-        foot.append(Paragraph(txt(l), ind) if l.strip() else Spacer(1, 6))
-    story.append(KeepTogether(foot))
+        dims.append(Paragraph(txt(l), ind) if l.strip() else Spacer(1, 6))
+    foot += [Spacer(1, 24)] + dims
+    tight += [Spacer(1, 8)] + dims
+    # fits on the page with the normal gaps, else with smaller gaps, else moves to the next page
+    story.append(_FlexKeep(foot, tight))
     doc.build(story)
     buf.seek(0)
     return buf
@@ -2504,13 +2546,15 @@ def build_pl_pdf(row, items):
         ("TOPPADDING", (0, 1), (-1, 1), 3)]))
     items_t.hAlign = "LEFT"
 
-    foot = [Spacer(1, 26), Paragraph(f"PO No : {txt(row['po_no'])}", ParagraphStyle("pl_ind_b", parent=ind,
-                                                                                   fontName="Helvetica-Bold")),
-            Spacer(1, 24), Paragraph("Dimensions and Weight :", ind)]
+    po_line = Paragraph(f"PO No : {txt(row['po_no'])}", ParagraphStyle("pl_ind_b", parent=ind,
+                                                                         fontName="Helvetica-Bold"))
+    dims = [Paragraph("Dimensions and Weight :", ind)]
     for l in (row["dimensions"] or "").replace("\r", "").split("\n"):
-        foot.append(Paragraph(txt(l), ind) if l.strip() else Spacer(1, 6))
+        dims.append(Paragraph(txt(l), ind) if l.strip() else Spacer(1, 6))
+    foot = [Spacer(1, 26), po_line, Spacer(1, 24)] + dims
+    tight = [Spacer(1, 8), po_line, Spacer(1, 8)] + dims
     story = std_top(header, htop, "Packing List", title, STD_W) + [
-        make_info(), Spacer(1, 12), items_t, KeepTogether(foot)]
+        make_info(), Spacer(1, 12), items_t, _FlexKeep(foot, tight)]
     repeat_top(doc, "Packing List", make_info, gap=12)
     doc.build(story)
     buf.seek(0)
