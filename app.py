@@ -1697,6 +1697,50 @@ def rich(value):
 _rich_global = rich
 
 
+class _PoFootGap(Flowable):
+    """Gap between a purchase order's items and its totals block (Sub Total / Discount / GST, TOTAL box,
+    gap, 'computer generated' note). On page 1 the block sits at the bottom of the page: with the
+    sample's full gap above the note when there is room; otherwise that gap shrinks (down to `min_inner`)
+    so the block still fits on the page instead of moving to the next one. The inner gap it chose is
+    passed to the _StateGap inside the block through `state`."""
+
+    def __init__(self, doc, parts_h, first_inner, min_inner, state, min_before=6, later_gap=10, spare=8):
+        Flowable.__init__(self)
+        self.doc, self.parts_h, self.first_inner, self.min_inner = doc, parts_h, first_inner, min_inner
+        self.state, self.min_before, self.later_gap, self.spare = state, min_before, later_gap, spare
+
+    def wrap(self, avail_w, avail_h):
+        room = avail_h - self.parts_h - self.spare            # space for the gap above + the inner gap
+        inner = min(self.first_inner, room - self.min_before)
+        if getattr(self.doc, "page", 1) <= 1 and inner >= self.min_inner:
+            self.state["tight"] = inner < self.first_inner
+            self.state["inner"] = inner
+            self.height = room - inner
+        else:                                                  # later page / no room: block follows (or moves on)
+            self.state["tight"] = True
+            self.state["inner"] = self.min_inner
+            self.height = min(self.later_gap, max(avail_h, 0))
+        return avail_w, self.height
+
+    def draw(self):
+        pass
+
+
+class _PoInnerGap(Flowable):
+    """The gap above a purchase order's note, as chosen by _PoFootGap."""
+
+    def __init__(self, state, default):
+        Flowable.__init__(self)
+        self.state, self.default = state, default
+
+    def wrap(self, avail_w, avail_h):
+        self.height = self.state.get("inner", self.default)
+        return avail_w, min(self.height, max(avail_h, 0))
+
+    def draw(self):
+        pass
+
+
 class _PageGap(Spacer):
     """A gap that is `first` pt on page 1 (the fixed layout of the sample) and `other` pt on later pages."""
 
@@ -2296,9 +2340,12 @@ def build_po_pdf(q, po, items):
         sums_t.hAlign = "RIGHT"
         footer_parts.append(sums_t)
     footer_parts.append(total_t)
-    footer_parts += [_PageGap(doc, max(16, NOTE_TOP - (TOTAL_TOP + th)), 16), note]
-    foot_h = _stack_height(footer_parts, W)
-    story += [_GapOrFill(doc, foot_h, min_gap=10 * mm), KeepTogether(footer_parts)]
+    # the totals and the note fit on the last page whenever they can: the gap above the note is the
+    # sample's on a short order and shrinks (to 10 pt) before anything moves to the next page
+    parts_h = _stack_height(footer_parts + [note], W)
+    fstate = {}
+    footer_parts += [_PoInnerGap(fstate, 10), note]
+    story += [_PoFootGap(doc, parts_h, max(16, NOTE_TOP - (TOTAL_TOP + th)), 10, fstate, min_before=4), KeepTogether(footer_parts)]
     doc.build(story)
     buf.seek(0)
     return buf
