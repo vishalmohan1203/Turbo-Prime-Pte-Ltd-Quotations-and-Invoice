@@ -93,7 +93,7 @@
     <span class="logo"><img src="{{ url_for('brand_logo') }}" alt="{{ company.short }} logo"></span>
     <h1>{{ company.short }} <small>Quotation Manager</small></h1>
   </a>
-  <nav><a href="{{ url_for('new') }}">+ New Quotation</a><a href="{{ url_for('index') }}">Quotations</a><a href="{{ url_for('jobs') }}">Job Orders</a><a href="{{ url_for('deliveries') }}">Delivery Orders</a><a href="{{ url_for('invoices') }}">Tax Invoices</a><a href="{{ url_for('purchase_orders') }}">Purchase Orders</a><a href="{{ url_for('ci_list') }}">Commercial Invoices</a><a href="{{ url_for('pl_list') }}">Packing Lists</a>
+  <nav><a href="{{ url_for('new') }}">+ New Quotation</a><a href="{{ url_for('index') }}">Quotations</a><a href="{{ url_for('jobs') }}">Job Orders</a><a href="{{ url_for('deliveries') }}">Delivery Orders</a><a href="{{ url_for('invoices') }}">Tax Invoices</a><a href="{{ url_for('purchase_orders') }}">Purchase Orders</a><a href="{{ url_for('ci_list') }}">Commercial Invoices</a><a href="{{ url_for('pl_list') }}">Packing Lists</a><a href="{{ url_for('cn_list') }}">Credit Notes</a>
     {% if g.user %}<details class="menu"><summary>Stored Datas</summary>
       <div class="menu-list">
         <a href="{{ url_for('saved') }}">Saved Address &amp; T/C Type</a>
