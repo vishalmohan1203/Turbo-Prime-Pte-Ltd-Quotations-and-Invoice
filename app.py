@@ -806,6 +806,45 @@ CREATE TABLE IF NOT EXISTS cn_items (
 );
 """
 
+PI_DDL = """
+-- proforma invoices (stand-alone documents; every detail typed by hand)
+CREATE TABLE IF NOT EXISTS proforma_invoices (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    pi_no          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    pi_date        TEXT NOT NULL,
+    to_address     TEXT NOT NULL,
+    tc_type        TEXT NOT NULL DEFAULT '',
+    your_po        TEXT NOT NULL DEFAULT '',
+    our_jo         TEXT NOT NULL DEFAULT '',
+    vessel_name    TEXT NOT NULL DEFAULT '',
+    terms          TEXT NOT NULL DEFAULT '',
+    currency       TEXT NOT NULL DEFAULT 'USD',
+    discount_type  TEXT NOT NULL DEFAULT 'percent',
+    discount_value TEXT NOT NULL DEFAULT '0',
+    subtotal       TEXT NOT NULL DEFAULT '0',
+    discount_amt   TEXT NOT NULL DEFAULT '0',
+    gst_rate       TEXT NOT NULL DEFAULT '0',
+    gst_amt        TEXT NOT NULL DEFAULT '0',
+    total          TEXT NOT NULL DEFAULT '0',
+    bank_details   TEXT NOT NULL DEFAULT '',
+    company        TEXT NOT NULL DEFAULT 'pte',
+    is_draft       INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pi_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    pi_id       INTEGER NOT NULL REFERENCES proforma_invoices(id) ON DELETE CASCADE,
+    pos         INTEGER NOT NULL,              -- order on the page
+    sno         TEXT NOT NULL DEFAULT '',      -- printed number ('' for a heading row)
+    is_heading  INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL,
+    part_no     TEXT NOT NULL DEFAULT '',
+    qty         TEXT NOT NULL DEFAULT '',
+    unit_price  TEXT NOT NULL DEFAULT '',
+    line_total  TEXT NOT NULL DEFAULT ''
+);
+"""
+
 PO_DDL = """
 -- purchase orders (we buy from a supplier for a job order)
 CREATE TABLE IF NOT EXISTS purchase_orders (
@@ -902,6 +941,7 @@ def init_db():
         db.executescript(PO_DDL)
         db.executescript(EXPORT_DDL)
         db.executescript(CN_DDL)
+        db.executescript(PI_DDL)
         po_cols = [r[1] for r in db.execute("PRAGMA table_info(purchase_orders)")]
         if "jo_ref" not in po_cols:
             db.execute("ALTER TABLE purchase_orders ADD COLUMN jo_ref TEXT NOT NULL DEFAULT ''")
@@ -2659,7 +2699,7 @@ def save_job_items(db, jid, items):
 
 
 DRAFT_TABLES = ("quotations", "job_orders", "delivery_orders", "invoices", "purchase_orders",
-                "commercial_invoices", "packing_lists", "credit_notes")
+                "commercial_invoices", "packing_lists", "credit_notes", "proforma_invoices")
 
 
 def saving_draft(current_is_draft=True):
@@ -2737,6 +2777,22 @@ def _status(r):
 # per list: sheet / file title, columns (heading, value-from-row, kind), customer heading
 # kinds: text, date, money (a number in the document's currency)
 XLSX_LISTS = {
+    "proforma_invoices": ("Proforma Invoices", "Customer", [
+        ("PI No", lambda r: r["pi_no"], "text"),
+        ("Date", lambda r: _xl_date(r["pi_date"]), "date"),
+        ("Customer", lambda r: _first_line(r["to_address"]), "text"),
+        ("Vessel Name", lambda r: r["vessel_name"] or "", "text"),
+        ("TC Type", lambda r: r["tc_type"] or "", "text"),
+        ("Your PO No", lambda r: r["your_po"] or "", "text"),
+        ("Our JO No", lambda r: r["our_jo"] or "", "text"),
+        ("Terms", lambda r: r["terms"] or "", "text"),
+        ("Currency", lambda r: r["currency"] or "", "text"),
+        ("Sub Total", lambda r: _num(r["subtotal"]), "money"),
+        ("Discount", lambda r: _num(r["discount_amt"]), "money"),
+        ("GST", lambda r: _num(r["gst_amt"]), "money"),
+        ("Total", lambda r: _num(r["total"]), "money"),
+        ("Status", _status, "text"),
+        ("Full Address", lambda r: (r["to_address"] or "").replace("\r", ""), "text")]),
     "credit_notes": ("Credit Notes", "Customer", [
         ("CN No", lambda r: r["cn_no"], "text"),
         ("Date", lambda r: _xl_date(r["cn_date"]), "date"),
@@ -4419,7 +4475,7 @@ def all_tc_options(db):
     """Every TC Type used before (saved list + earlier quotations, purchase orders, commercial invoices, packing
     lists), most recently used first - offered as a choice on the stand-alone documents."""
     seen, out = set(), []
-    queries = ["SELECT tc_type FROM credit_notes", "SELECT tc_type FROM commercial_invoices",
+    queries = ["SELECT tc_type FROM proforma_invoices", "SELECT tc_type FROM credit_notes", "SELECT tc_type FROM commercial_invoices",
                "SELECT tc_type FROM packing_lists",
                "SELECT tc_type FROM purchase_orders", "SELECT tc_type FROM quotations"]
     vals = []
@@ -4830,6 +4886,298 @@ def cn_delete(cid):
     db.commit()
     flash(f"Credit note {row['cn_no']} deleted.", "ok")
     return redirect(url_for("cn_list"))
+
+
+# --------------------------------------------------------------------------
+# Proforma Invoices (stand-alone; laid out like PI-26-0010-MARINE_FORTUNE-VTR564_RH133.pdf). Every detail
+# is typed by hand. An item row with only a description (no part no, quantity or price) is a heading
+# ('FOR VTR564-32'): printed bold, without a number; the numbering of the other rows skips it.
+# --------------------------------------------------------------------------
+def next_pi_no(db, year=None):
+    """27-0001, 27-0002 ... (the template's 'No : 26-0010' style); always editable."""
+    yy = f"{series_yy(year):02d}"
+    top = 0
+    for (no,) in db.execute("SELECT pi_no FROM proforma_invoices WHERE pi_no LIKE ?", (yy + "-%",)):
+        m = re.match(r"^(\d{2})-(\d+)$", no or "")
+        if m and m.group(1) == yy:
+            top = max(top, int(m.group(2)))
+    return f"{yy}-{top + 1:04d}"
+
+
+def parse_pi(form, errors):
+    """Proforma invoice rows (headings and items) + discount + GST -> rows, totals."""
+    rows, n = [], 0
+    for i, (desc, part, q, p) in enumerate(zip(form.getlist("description"), form.getlist("part_no"),
+                                                form.getlist("qty"), form.getlist("unit_price")), start=1):
+        desc, part, q, p = desc.strip(), part.strip(), str(q).strip(), str(p).strip()
+        if not (desc or part or q or p):
+            continue
+        if desc and not (part or q or p):              # heading row
+            rows.append({"is_heading": 1, "sno": "", "description": desc, "part_no": "", "qty": "",
+                         "unit_price": "", "line_total": ""})
+            continue
+        n += 1
+        if not desc:
+            errors.append(f"Row {i}: description is required.")
+        qty = to_decimal(q, f"Row {i} quantity", errors, allow_zero=False)
+        price = to_decimal(p, f"Row {i} unit price", errors)
+        rows.append({"is_heading": 0, "sno": str(n), "description": desc, "part_no": part, "qty": qty,
+                     "unit_price": money(price), "line_total": money(qty * price)})
+    if not n:
+        errors.append("Add at least one item (with quantity and unit price).")
+    subtotal = money(sum((r["line_total"] for r in rows if not r["is_heading"]), Decimal(0)))
+    dtype = form.get("discount_type", "percent")
+    if dtype not in ("percent", "amount"):
+        dtype = "percent"
+    dval = to_decimal(form.get("discount_value") or "0", "Discount", errors)
+    if dtype == "percent":
+        if dval > 100:
+            errors.append("Discount % cannot exceed 100.")
+        disc = money(subtotal * dval / 100)
+    else:
+        if dval > subtotal:
+            errors.append("Discount cannot be more than the sub total.")
+        disc = money(dval)
+    rate = to_decimal(form.get("gst_rate") or "0", "GST %", errors)
+    if rate > 100:
+        errors.append("GST % cannot exceed 100.")
+    taxable = money(subtotal - disc)
+    gst = money(taxable * rate / 100)
+    return rows, {"discount_type": dtype, "discount_value": str(dval), "subtotal": str(subtotal),
+                  "discount_amt": str(disc), "gst_rate": str(rate), "gst_amt": str(gst),
+                  "total": str(money(taxable + gst))}
+
+
+def build_pi_pdf(row, items):
+    """Proforma Invoice PDF like the template: letterhead, 'Proforma Invoice', To + No / Date / TC Type /
+    Your PO No / Our JO No / Vessel Name / Terms, item table with bold heading rows, Sub Total /
+    Discount / GST / Total, bank details and 'On behalf of'. The totals and bank details sit at the
+    bottom of the last page; the gaps shrink before anything moves on to the next page."""
+    buf = io.BytesIO()
+    company = row["company"] or "pte"
+    doc, header, htop = std_doc(buf, company, f"Proforma Invoice {row['pi_no']}")
+    c = co(company)
+    st = std_styles()
+    base, bold, title, ctr, right = st["base"], st["bold"], st["title"], st["ctr"], st["right"]
+    head_c, head_r = st["head_c"], st["head_r"]
+    right_b = ParagraphStyle("pi_right_b", parent=right, fontName="Helvetica-Bold")
+    to_b = ParagraphStyle("pi_to", parent=bold)
+
+    def txt(value):
+        return escape(str(value or "")).replace("\n", "<br/>")
+
+    story = std_top(header, htop, "Proforma Invoice", title, STD_W)
+    lines = [f"No : {row['pi_no']}", f"Date : {fmt_date(row['pi_date'])}", f"TC Type : {row['tc_type']}",
+             f"Your PO No : {row['your_po']}", f"Our JO No : {row['our_jo']}",
+             f"Vessel Name : {row['vessel_name']}", f"Terms : {row['terms']}"]
+    right_w = max(stringWidth(t, "Helvetica", 10) for t in lines)
+
+    def make_info():
+        t = to_and_details(row["to_address"], "<br/>".join(txt(t) for t in lines), right_w, base)
+        t.hAlign = "LEFT"
+        return t
+
+    story += [make_info(), Spacer(1, 8)]
+    repeat_top(doc, "Proforma Invoice", make_info, gap=8)
+
+    # ---- # | Item description | Part No | Quantity | Unit Price | Total Price -----------
+    rows = [[Paragraph("#", bold), Paragraph("Item description", bold), Paragraph("Part No", head_c),
+             Paragraph("Quantity", head_c), Paragraph("Unit Price", head_r), Paragraph("Total Price", head_r)]]
+    spans = []
+    for it in items:
+        if it["is_heading"]:
+            spans.append(("SPAN", (1, len(rows)), (-1, len(rows))))
+            rows.append(["", Paragraph(styled(it["description"]), bold), "", "", "", ""])
+        else:
+            rows.append([Paragraph(txt(it["sno"]), ctr), Paragraph(styled(it["description"]), base),
+                         Paragraph(txt(it["part_no"]), ctr), Paragraph(fmt_qty(it["qty"]), ctr),
+                         Paragraph(fmt_money(it["unit_price"]), right), Paragraph(fmt_money(it["line_total"]), right)])
+    items_t = Table(rows, colWidths=Q_COLS, repeatRows=1)
+    items_t.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, 0), 0.8, colors.black),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+        ("LEFTPADDING", (3, 0), (3, -1), 0), ("RIGHTPADDING", (3, 0), (3, -1), 0),   # 'Quantity' on one line
+        ("RIGHTPADDING", (-1, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ] + spans))
+    items_t.hAlign = "LEFT"
+    story.append(items_t)
+
+    # ---- Sub Total / Discount n% / GST n% / Total(currency), right aligned ----------
+    sums = [[Paragraph("Sub Total", right), Paragraph(fmt_money(row["subtotal"]), right)]]
+    if Decimal(row["discount_amt"] or "0") > 0:
+        label = (f"Discount {fmt_qty(row['discount_value'])}%" if row["discount_type"] == "percent" else "Discount")
+        sums.append([Paragraph(label, right), Paragraph(fmt_money(row["discount_amt"]), right)])
+    gst_amt = Decimal(row["gst_amt"] or "0")
+    sums.append([Paragraph(f"GST {fmt_qty(row['gst_rate'])}%", right),
+                 Paragraph(fmt_money(gst_amt) if gst_amt else "", right)])
+    sums.append([Paragraph(f"Total({txt(row['currency'])})", right_b), Paragraph(fmt_money(row["total"]), right_b)])
+    summ = Table(sums, colWidths=[STD_W - 156, 156])
+    summ.hAlign = "LEFT"
+    summ.setStyle(TableStyle([("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                              ("RIGHTPADDING", (-1, 0), (-1, -1), 4)]))
+
+    # ---- Bank details (left, as typed) and 'On behalf of' (right) -----------------
+    bank = [Paragraph("Kindly arrange payment to our Bank account", base)]
+    bank += [Paragraph(txt(l), base) if l.strip() else Spacer(1, 3 * mm)
+             for l in (row["bank_details"] or "").replace("\r", "").strip("\n").split("\n")]
+    behalf = [Paragraph("On behalf of", base), Paragraph(txt(c["legal"]), base)]
+    foot = Table([[bank, behalf]], colWidths=[STD_W - 169, 169])
+    foot.hAlign = "LEFT"
+    foot.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                              ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+    fit = {}
+    summ_h = summ.wrap(STD_W, 800)[1]
+    foot_h = foot.wrap(STD_W, 800)[1]
+    GAP, TIGHT_GAP = 12 * mm, 6                       # between the totals and the bank details
+    story += [_FillIfFits(summ_h + GAP + foot_h, summ_h, 10 * mm, fit, summ_h + TIGHT_GAP + foot_h, 4, flow_gap=4,
+                          inner=(GAP, TIGHT_GAP)),
+              summ, _StateGap(fit, GAP, TIGHT_GAP), KeepTogether([foot])]
+    doc.build(story)
+    buf.seek(0)
+    return buf
+
+
+def _load_pi(db, pid):
+    row = db.execute("SELECT * FROM proforma_invoices WHERE id = ?", (pid,)).fetchone()
+    if row is None:
+        abort(404)
+    return row, db.execute("SELECT * FROM pi_items WHERE pi_id = ? ORDER BY pos", (pid,)).fetchall()
+
+
+def pi_bank_sets(db, company_key):
+    """The saved bank details a proforma invoice can be filled from: [(label, text), ...]."""
+    sets = [(f"{cur} details", text) for cur, text in bank_choices(db, company_key)]
+    return sets + [("General details", get_bank(db, company_key))]
+
+
+@app.route("/proforma-invoices")
+def pi_list():
+    db = get_db()
+    search = request.args.get("q", "").strip()
+    sql = "SELECT * FROM proforma_invoices WHERE company = ?"
+    args = [active_company()["key"]]
+    if search:
+        sql += (" AND (pi_no LIKE ? OR to_address LIKE ? OR vessel_name LIKE ? OR tc_type LIKE ? "
+                "OR your_po LIKE ? OR our_jo LIKE ?)")
+        args += [f"%{search}%"] * 6
+    rows = db.execute(sql + " ORDER BY id DESC", args).fetchall()
+    if wants_xlsx():
+        return list_xlsx(XLSX_LISTS["proforma_invoices"], rows, search)
+    return render_template("pi_list.html", rows=rows, search=search)
+
+
+@app.route("/proforma-invoice/new", defaults={"pid": None}, methods=["GET", "POST"], endpoint="pi_new")
+@app.route("/proforma-invoice/<int:pid>", methods=["GET", "POST"])
+def pi_view(pid):
+    db = get_db()
+    is_new = pid is None
+    company = active_company()["key"]
+    HEAD = ("no", "date", "tc_type", "your_po", "our_jo", "vessel_name", "terms", "currency")
+    if is_new:
+        row = {"id": None, "pi_no": "", "pi_date": date.today().isoformat(), "to_address": "", "tc_type": "",
+               "your_po": "", "our_jo": "", "vessel_name": "", "terms": "", "currency": "",
+               "discount_type": "percent", "discount_value": "0", "gst_rate": "0", "bank_details": "", "is_draft": 0}
+        items = [{}]
+    else:
+        r, its = _load_pi(db, pid)
+        row, items, company = dict(r), [dict(i) for i in its], r["company"] or company
+    if request.method == "POST":
+        f = request.form
+        h = {k: f.get(k, "").strip() for k in HEAD}
+        h["to_address"] = clean_address(f.get("to_address", ""))
+        h["bank_details"] = "\n".join(l.rstrip() for l in f.get("bank_details", "").replace("\r", "").split("\n")).strip()
+        errors = []
+        if not h["no"]:
+            errors.append("Type the proforma invoice number.")
+        elif len(h["no"]) > 30:
+            errors.append("Proforma invoice number is too long.")
+        else:
+            other = db.execute("SELECT id FROM proforma_invoices WHERE pi_no = ? COLLATE NOCASE", (h["no"],)).fetchone()
+            if other and other["id"] != pid:
+                errors.append(f"Proforma invoice number {h['no']} already exists.")
+        if not valid_iso(h["date"]):
+            errors.append("Choose the proforma invoice date.")
+        if not h["to_address"]:
+            errors.append("Type the customer's name and address.")
+        new_rows, totals = parse_pi(f, errors)
+        if h["currency"] not in CURRENCIES:
+            errors.append("Choose the currency (" + " / ".join(CURRENCIES) + ").")
+        draft = saving_draft(row.get("is_draft", 1) if not is_new else True)
+        all_errors = list(errors)
+        if draft:
+            errors, h["date"] = draft_errors(errors), draft_date(h["date"])
+        if not errors:
+            cols = {"pi_no": h["no"], "pi_date": h["date"], "to_address": h["to_address"], "tc_type": h["tc_type"],
+                    "your_po": h["your_po"], "our_jo": h["our_jo"], "vessel_name": h["vessel_name"],
+                    "terms": h["terms"], "currency": h["currency"], "bank_details": h["bank_details"],
+                    "is_draft": int(draft), **totals}
+            try:
+                if is_new:
+                    cols.update(company=company, created_at=datetime.now().isoformat(timespec="seconds"))
+                    cur = db.execute(f"INSERT INTO proforma_invoices ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                                     list(cols.values()))
+                    pid = cur.lastrowid
+                else:
+                    db.execute("UPDATE proforma_invoices SET " + ", ".join(f"{k} = ?" for k in cols) + " WHERE id = ?",
+                               list(cols.values()) + [pid])
+            except sqlite3.IntegrityError:
+                db.rollback()
+                errors.append(f"Proforma invoice number {h['no']} already exists.")
+            else:
+                db.execute("DELETE FROM pi_items WHERE pi_id = ?", (pid,))
+                db.executemany("INSERT INTO pi_items (pi_id, pos, sno, is_heading, description, part_no, qty, "
+                               "unit_price, line_total) VALUES (?,?,?,?,?,?,?,?,?)",
+                               [(pid, k, r_["sno"], r_["is_heading"], r_["description"], r_["part_no"], str(r_["qty"]),
+                                 str(r_["unit_price"]), str(r_["line_total"])) for k, r_ in enumerate(new_rows, start=1)])
+                if h["to_address"]:
+                    remember_address(db, h["to_address"])
+                if h["tc_type"]:
+                    db.execute("INSERT OR IGNORE INTO tc_types (name) VALUES (?)", (h["tc_type"],))
+                db.commit()
+                if draft:
+                    draft_saved(f"Proforma invoice {h['no']}", all_errors)
+                else:
+                    flash(f"Proforma invoice {h['no']} " + ("finalised." if row.get("is_draft") else "saved."), "ok")
+                return redirect(url_for("pi_view", pid=pid))
+        for e in errors:
+            flash(e, "err")
+        row.update({"pi_no": h["no"], "pi_date": h["date"], "to_address": h["to_address"], "tc_type": h["tc_type"],
+                    "your_po": h["your_po"], "our_jo": h["our_jo"], "vessel_name": h["vessel_name"],
+                    "terms": h["terms"], "currency": h["currency"], "bank_details": h["bank_details"],
+                    "discount_type": f.get("discount_type", "percent"), "discount_value": f.get("discount_value", "0"),
+                    "gst_rate": f.get("gst_rate", "0")})
+        items = [{"description": a, "part_no": b, "qty": c_, "unit_price": d}
+                 for a, b, c_, d in zip(f.getlist("description"), f.getlist("part_no"), f.getlist("qty"),
+                                        f.getlist("unit_price"))] or [{}]
+    elif is_new:
+        row["pi_no"] = next_pi_no(db)
+    customers = [dict(x) for x in db.execute("SELECT * FROM customers ORDER BY name COLLATE NOCASE")]
+    return render_template("pi_view.html", row=row, items=items, is_new=is_new, customers=customers,
+                           tc_options=all_tc_options(db), currencies=CURRENCIES,
+                           bank_sets=pi_bank_sets(db, company))
+
+
+@app.route("/proforma-invoice/<int:pid>/pdf")
+def pi_pdf(pid):
+    row, items = _load_pi(get_db(), pid)
+    pdf_for(row)
+    buf = build_pi_pdf(row, items)
+    return send_file(buf, mimetype="application/pdf", as_attachment=request.args.get("download") == "1",
+                     download_name=f"ProformaInvoice_{row['pi_no']}.pdf")
+
+
+@app.route("/proforma-invoice/<int:pid>/delete", methods=["POST"])
+@admin_delete
+def pi_delete(pid):
+    db = get_db()
+    row, _ = _load_pi(db, pid)
+    db.execute("DELETE FROM proforma_invoices WHERE id = ?", (pid,))
+    db.commit()
+    flash(f"Proforma invoice {row['pi_no']} deleted.", "ok")
+    return redirect(url_for("pi_list"))
 
 
 
