@@ -779,6 +779,33 @@ CREATE TABLE IF NOT EXISTS pl_items (
 );
 """
 
+CN_DDL = """
+-- credit notes (stand-alone documents; every detail typed by hand)
+CREATE TABLE IF NOT EXISTS credit_notes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    cn_no         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    cn_date       TEXT NOT NULL,
+    to_address    TEXT NOT NULL,
+    tc_type       TEXT NOT NULL DEFAULT '',
+    vessel_name   TEXT NOT NULL DEFAULT '',
+    currency      TEXT NOT NULL DEFAULT 'SGD',
+    total         TEXT NOT NULL DEFAULT '0',
+    remarks       TEXT NOT NULL DEFAULT '',
+    company       TEXT NOT NULL DEFAULT 'pte',
+    is_draft      INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cn_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    cn_id       INTEGER NOT NULL REFERENCES credit_notes(id) ON DELETE CASCADE,
+    sno         INTEGER NOT NULL,
+    description TEXT NOT NULL,
+    qty         TEXT NOT NULL,
+    unit_price  TEXT NOT NULL DEFAULT '0',
+    line_total  TEXT NOT NULL DEFAULT '0'
+);
+"""
+
 PO_DDL = """
 -- purchase orders (we buy from a supplier for a job order)
 CREATE TABLE IF NOT EXISTS purchase_orders (
@@ -874,6 +901,7 @@ def init_db():
         db.executescript(INV_DDL)
         db.executescript(PO_DDL)
         db.executescript(EXPORT_DDL)
+        db.executescript(CN_DDL)
         po_cols = [r[1] for r in db.execute("PRAGMA table_info(purchase_orders)")]
         if "jo_ref" not in po_cols:
             db.execute("ALTER TABLE purchase_orders ADD COLUMN jo_ref TEXT NOT NULL DEFAULT ''")
@@ -1320,12 +1348,13 @@ class _FillIfFits(Flowable):
 class _StateGap(Flowable):
     """A gap that is smaller when the quotation's _FillIfFits switched to tight spacing."""
 
-    def __init__(self, state, normal, tight):
+    def __init__(self, state, normal, tight, use_inner=True):
         Flowable.__init__(self)
-        self.state, self.normal, self.tight = state, normal, tight
+        self.state, self.normal, self.tight, self.use_inner = state, normal, tight, use_inner
 
     def wrap(self, avail_w, avail_h):
-        self.height = (self.state.get("inner", self.tight) if self.state.get("tight") else self.normal)
+        tight = self.state.get("inner", self.tight) if self.use_inner else self.tight
+        self.height = tight if self.state.get("tight") else self.normal
         return avail_w, min(self.height, max(avail_h, 0))
 
     def draw(self):
@@ -2630,7 +2659,7 @@ def save_job_items(db, jid, items):
 
 
 DRAFT_TABLES = ("quotations", "job_orders", "delivery_orders", "invoices", "purchase_orders",
-                "commercial_invoices", "packing_lists")
+                "commercial_invoices", "packing_lists", "credit_notes")
 
 
 def saving_draft(current_is_draft=True):
@@ -2708,6 +2737,17 @@ def _status(r):
 # per list: sheet / file title, columns (heading, value-from-row, kind), customer heading
 # kinds: text, date, money (a number in the document's currency)
 XLSX_LISTS = {
+    "credit_notes": ("Credit Notes", "Customer", [
+        ("CN No", lambda r: r["cn_no"], "text"),
+        ("Date", lambda r: _xl_date(r["cn_date"]), "date"),
+        ("Customer", lambda r: _first_line(r["to_address"]), "text"),
+        ("Vessel Name", lambda r: r["vessel_name"] or "", "text"),
+        ("TC Type", lambda r: r["tc_type"] or "", "text"),
+        ("Currency", lambda r: r["currency"] or "", "text"),
+        ("Total", lambda r: _num(r["total"]), "money"),
+        ("Remarks", lambda r: (r["remarks"] or "").replace("\r", ""), "text"),
+        ("Status", _status, "text"),
+        ("Full Address", lambda r: (r["to_address"] or "").replace("\r", ""), "text")]),
     "quotations": ("Quotations", "Customer", [
         ("Quotation No", lambda r: r["quote_no"], "text"),
         ("Date", lambda r: _xl_date(r["q_date"]), "date"),
@@ -4379,7 +4419,8 @@ def all_tc_options(db):
     """Every TC Type used before (saved list + earlier quotations, purchase orders, commercial invoices, packing
     lists), most recently used first - offered as a choice on the stand-alone documents."""
     seen, out = set(), []
-    queries = ["SELECT tc_type FROM commercial_invoices", "SELECT tc_type FROM packing_lists",
+    queries = ["SELECT tc_type FROM credit_notes", "SELECT tc_type FROM commercial_invoices",
+               "SELECT tc_type FROM packing_lists",
                "SELECT tc_type FROM purchase_orders", "SELECT tc_type FROM quotations"]
     vals = []
     for qry in queries:
@@ -4529,6 +4570,266 @@ def make_export_routes(kind):
 
 for _kind in EXPORT_KINDS:
     make_export_routes(_kind)
+
+
+# --------------------------------------------------------------------------
+# Credit Notes (stand-alone; laid out like CN-26-0032-THERESA_AQUARIUS-NR12S114.pdf). Every detail is typed
+# by hand: To, CN No, Date, TC Type, Vessel Name, items (description / quantity / unit price), currency,
+# remarks.
+# --------------------------------------------------------------------------
+CN_COLS = [20.2, 221.8, 50.0, 64.0, 136.0]   # # | Item description | Quantity | Unit Price | Total Price (= STD_W)
+CN_SIGN_SPACE = (91, 50)                     # room under 'On behalf of / Turbo Prime Pte Ltd' to sign and stamp
+                                             # (the template's; the smaller one when the page is short of room)
+
+
+def next_cn_no(db, year=None):
+    """27-0001, 27-0002 ... (the template's 'CN No : 26-0032' style); always editable."""
+    yy = f"{series_yy(year):02d}"
+    top = 0
+    for (no,) in db.execute("SELECT cn_no FROM credit_notes WHERE cn_no LIKE ?", (yy + "-%",)):
+        m = re.match(r"^(\d{2})-(\d+)$", no or "")
+        if m and m.group(1) == yy:
+            top = max(top, int(m.group(2)))
+    return f"{yy}-{top + 1:04d}"
+
+
+def parse_cn_items(form, errors):
+    """Credit note items: description, quantity, unit price; Total Price = Quantity x Unit Price."""
+    items = []
+    for i, (desc, q, p) in enumerate(zip(form.getlist("description"), form.getlist("qty"),
+                                         form.getlist("unit_price")), start=1):
+        desc = desc.strip()
+        if not desc and not str(q).strip() and not str(p).strip():
+            continue
+        if not desc:
+            errors.append(f"Item {i}: description is required.")
+        qty = to_decimal(q, f"Item {i} quantity", errors, allow_zero=False)
+        price = to_decimal(p or "0", f"Item {i} unit price", errors)
+        items.append({"description": desc, "qty": qty, "unit_price": money(price), "line_total": money(qty * price)})
+    if not items:
+        errors.append("Add at least one item.")
+    return items
+
+
+def build_cn_pdf(row, items):
+    """Credit Note PDF like the template: letterhead, 'Credit Note', To + CN No / Date / TC Type / Vessel
+    Name, item table, 'Total (currency)', 'Remarks:', and 'On behalf of / <company>' with room to sign.
+    The total, remarks and 'On behalf of' sit at the bottom of the last page: when they do not fit after
+    the items, the gaps shrink first, and only then do they move on to the next page."""
+    buf = io.BytesIO()
+    company = row["company"] or "pte"
+    doc, header, htop = std_doc(buf, company, f"Credit Note {row['cn_no']}")
+    c = co(company)
+    st = std_styles()
+    base, bold, title, ctr, right = st["base"], st["bold"], st["title"], st["ctr"], st["right"]
+    head_c, head_r = st["head_c"], st["head_r"]
+    right_b = ParagraphStyle("cn_right_b", parent=right, fontName="Helvetica-Bold")
+    ind = CN_COLS[0] + 2                     # the description column's left edge (Remarks start there)
+    rem_head = ParagraphStyle("cn_rem_head", parent=bold, leftIndent=ind)   # bold navy, like the other headings
+    rem_st = ParagraphStyle("cn_rem", parent=base, leftIndent=ind)
+
+    def txt(value):
+        return escape(str(value or "")).replace("\n", "<br/>")
+
+    story = std_top(header, htop, "Credit Note", title, STD_W)
+    lines = [f"CN No : {row['cn_no']}", f"Date : {fmt_date(row['cn_date'])}",
+             f"TC Type : {row['tc_type']}", f"Vessel Name : {row['vessel_name']}"]
+    right_w = max(stringWidth(t, "Helvetica", 10) for t in lines)
+
+    def make_info():
+        t = to_and_details(row["to_address"], "<br/>".join(txt(t) for t in lines), right_w, base)
+        t.hAlign = "LEFT"
+        return t
+
+    story += [make_info(), Spacer(1, 42)]
+    repeat_top(doc, "Credit Note", make_info, gap=42)
+
+    # ---- # | Item description | Quantity | Unit Price | Total Price ----------
+    rows = [[Paragraph("#", bold), Paragraph("Item description", bold), Paragraph("Quantity", head_c),
+             Paragraph("Unit Price", head_c), Paragraph("Total Price", head_r)]]
+    for it in items:
+        rows.append([Paragraph(txt(it["sno"]), base), Paragraph(styled(it["description"]), base),
+                     Paragraph(fmt_qty(it["qty"]), ctr), Paragraph(fmt_money(it["unit_price"]), ctr),
+                     Paragraph(fmt_money(it["line_total"]), right)])
+    items_t = Table(rows, colWidths=CN_COLS, repeatRows=1)
+    items_t.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, 0), 0.8, colors.black),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+        ("LEFTPADDING", (2, 0), (3, -1), 0), ("RIGHTPADDING", (2, 0), (3, -1), 0),
+        ("RIGHTPADDING", (-1, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]))
+    items_t.hAlign = "LEFT"
+    story.append(items_t)
+
+    # ---- Total (currency) under the Unit Price / Total Price columns, then Remarks -------
+    summ = Table([[Paragraph(f"Total ({txt(row['currency'])})", right_b), Paragraph(fmt_money(row["total"]), right_b)]],
+                 colWidths=[STD_W - CN_COLS[-1], CN_COLS[-1]])
+    summ.setStyle(TableStyle([("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                              ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 4)]))
+    summ.hAlign = "LEFT"
+    # 'Remarks:' is always printed (as on the template), with the typed remarks under it
+    rem_text = (row["remarks"] or "").strip()
+    rem_rows = [[summ], [Paragraph("Remarks:", rem_head)]]
+    if rem_text:
+        rem_rows.append([Paragraph(styled(rem_text), rem_st)])
+    summ = Table(rem_rows, colWidths=[STD_W])
+    summ.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                              ("TOPPADDING", (0, 1), (0, 1), 26)]))
+    summ.hAlign = "LEFT"
+
+    # ---- On behalf of / company (under the details column), room to sign below ---------
+    behalf = [Paragraph("On behalf of", base), Paragraph(txt(c["legal"]), base)]
+    foot = Table([["", behalf]], colWidths=[STD_DETAILS_X - STD_LEFT, STD_RIGHT - STD_DETAILS_X])
+    foot.hAlign = "LEFT"
+    foot.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                              ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+    fit = {}
+    summ_h = summ.wrap(STD_W, 800)[1]
+    foot_h = foot.wrap(STD_W, 800)[1]
+    # the template's spacing: 'Total' starts 133 pt above 'On behalf of'; typed remarks use up that gap
+    # first (at least 20 pt kept), and when the page is short of room the gap shrinks (to 10 pt) only as
+    # much as needed before anything moves to the next page
+    GAP = max(20, 133 - summ_h)
+    TIGHT_GAP = 10
+    SIGN, SIGN_TIGHT = CN_SIGN_SPACE
+    story += [_FillIfFits(summ_h + GAP + foot_h + SIGN, summ_h, 10 * mm, fit,
+                          summ_h + TIGHT_GAP + foot_h + SIGN_TIGHT, 4, flow_gap=4, inner=(GAP, TIGHT_GAP)),
+              summ, _StateGap(fit, GAP, TIGHT_GAP),
+              KeepTogether([foot, _StateGap(fit, SIGN, SIGN_TIGHT, use_inner=False)])]
+    doc.build(story)
+    buf.seek(0)
+    return buf
+
+
+def _load_cn(db, cid):
+    row = db.execute("SELECT * FROM credit_notes WHERE id = ?", (cid,)).fetchone()
+    if row is None:
+        abort(404)
+    return row, db.execute("SELECT * FROM cn_items WHERE cn_id = ? ORDER BY sno", (cid,)).fetchall()
+
+
+@app.route("/credit-notes")
+def cn_list():
+    db = get_db()
+    search = request.args.get("q", "").strip()
+    sql = "SELECT * FROM credit_notes WHERE company = ?"
+    args = [active_company()["key"]]
+    if search:
+        sql += (" AND (cn_no LIKE ? OR to_address LIKE ? OR vessel_name LIKE ? OR tc_type LIKE ? "
+                "OR remarks LIKE ?)")
+        args += [f"%{search}%"] * 5
+    rows = db.execute(sql + " ORDER BY id DESC", args).fetchall()
+    if wants_xlsx():
+        return list_xlsx(XLSX_LISTS["credit_notes"], rows, search)
+    return render_template("cn_list.html", rows=rows, search=search)
+
+
+@app.route("/credit-note/new", defaults={"cid": None}, methods=["GET", "POST"], endpoint="cn_new")
+@app.route("/credit-note/<int:cid>", methods=["GET", "POST"])
+def cn_view(cid):
+    db = get_db()
+    is_new = cid is None
+    company = active_company()["key"]
+    if is_new:
+        row = {"id": None, "cn_no": "", "cn_date": date.today().isoformat(), "to_address": "", "tc_type": "",
+               "vessel_name": "", "currency": "", "remarks": "", "is_draft": 0}
+        items = [{}]
+    else:
+        r, its = _load_cn(db, cid)
+        row, items, company = dict(r), [dict(i) for i in its], r["company"] or company
+    if request.method == "POST":
+        f = request.form
+        h = {k: f.get(k, "").strip() for k in ("no", "date", "tc_type", "vessel_name", "currency")}
+        h["to_address"] = clean_address(f.get("to_address", ""))
+        h["remarks"] = "\n".join(l.rstrip() for l in f.get("remarks", "").replace("\r", "").split("\n")).strip()
+        errors = []
+        if not h["no"]:
+            errors.append("Type the credit note number.")
+        elif len(h["no"]) > 30:
+            errors.append("Credit note number is too long.")
+        else:
+            other = db.execute("SELECT id FROM credit_notes WHERE cn_no = ? COLLATE NOCASE", (h["no"],)).fetchone()
+            if other and other["id"] != cid:
+                errors.append(f"Credit note number {h['no']} already exists.")
+        if not valid_iso(h["date"]):
+            errors.append("Choose the credit note date.")
+        if not h["to_address"]:
+            errors.append("Type the customer's name and address.")
+        new_items = parse_cn_items(f, errors)
+        if h["currency"] not in CURRENCIES:
+            errors.append("Choose the currency (" + " / ".join(CURRENCIES) + ").")
+        total = money(sum((it["line_total"] for it in new_items), Decimal(0)))
+        draft = saving_draft(row.get("is_draft", 1) if not is_new else True)
+        all_errors = list(errors)
+        if draft:
+            errors, h["date"] = draft_errors(errors), draft_date(h["date"])
+        if not errors:
+            cols = {"cn_no": h["no"], "cn_date": h["date"], "to_address": h["to_address"], "tc_type": h["tc_type"],
+                    "vessel_name": h["vessel_name"], "currency": h["currency"], "total": str(total),
+                    "remarks": h["remarks"], "is_draft": int(draft)}
+            try:
+                if is_new:
+                    cols.update(company=company, created_at=datetime.now().isoformat(timespec="seconds"))
+                    cur = db.execute(f"INSERT INTO credit_notes ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                                     list(cols.values()))
+                    cid = cur.lastrowid
+                else:
+                    db.execute("UPDATE credit_notes SET " + ", ".join(f"{k} = ?" for k in cols) + " WHERE id = ?",
+                               list(cols.values()) + [cid])
+            except sqlite3.IntegrityError:
+                db.rollback()
+                errors.append(f"Credit note number {h['no']} already exists.")
+            else:
+                db.execute("DELETE FROM cn_items WHERE cn_id = ?", (cid,))
+                db.executemany("INSERT INTO cn_items (cn_id, sno, description, qty, unit_price, line_total) "
+                               "VALUES (?,?,?,?,?,?)",
+                               [(cid, n, it["description"], str(it["qty"]), str(it["unit_price"]), str(it["line_total"]))
+                                for n, it in enumerate(new_items, start=1)])
+                if h["to_address"]:
+                    remember_address(db, h["to_address"])
+                if h["tc_type"]:
+                    db.execute("INSERT OR IGNORE INTO tc_types (name) VALUES (?)", (h["tc_type"],))
+                db.commit()
+                if draft:
+                    draft_saved(f"Credit note {h['no']}", all_errors)
+                else:
+                    flash(f"Credit note {h['no']} " + ("finalised." if row.get("is_draft") else "saved."), "ok")
+                return redirect(url_for("cn_view", cid=cid))
+        for e in errors:
+            flash(e, "err")
+        row.update({"cn_no": h["no"], "cn_date": h["date"], "to_address": h["to_address"], "tc_type": h["tc_type"],
+                    "vessel_name": h["vessel_name"], "currency": h["currency"], "remarks": h["remarks"]})
+        items = [{"description": a, "qty": b, "unit_price": c_} for a, b, c_ in
+                 zip(f.getlist("description"), f.getlist("qty"), f.getlist("unit_price"))] or [{}]
+    elif is_new:
+        row["cn_no"] = next_cn_no(db)
+    customers = [dict(x) for x in db.execute("SELECT * FROM customers ORDER BY name COLLATE NOCASE")]
+    return render_template("cn_view.html", row=row, items=items, is_new=is_new, customers=customers,
+                           tc_options=all_tc_options(db), currencies=CURRENCIES)
+
+
+@app.route("/credit-note/<int:cid>/pdf")
+def cn_pdf(cid):
+    row, items = _load_cn(get_db(), cid)
+    pdf_for(row)
+    buf = build_cn_pdf(row, items)
+    return send_file(buf, mimetype="application/pdf", as_attachment=request.args.get("download") == "1",
+                     download_name=f"CreditNote_{row['cn_no']}.pdf")
+
+
+@app.route("/credit-note/<int:cid>/delete", methods=["POST"])
+@admin_delete
+def cn_delete(cid):
+    db = get_db()
+    row, _ = _load_cn(db, cid)
+    db.execute("DELETE FROM credit_notes WHERE id = ?", (cid,))
+    db.commit()
+    flash(f"Credit note {row['cn_no']} deleted.", "ok")
+    return redirect(url_for("cn_list"))
 
 
 
