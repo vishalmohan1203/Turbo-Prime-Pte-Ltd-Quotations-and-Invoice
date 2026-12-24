@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+{% block title %}{{ 'New proforma invoice' if is_new else 'Proforma Invoice ' ~ row.pi_no }}{% endblock %}
+{% block content %}
+<form method="post" autocomplete="off">
+  {% if row.is_draft and not is_new %}{{ '<p class="draft-note"><span class="draft-badge">DRAFT</span> This document is a draft. Continue filling it in and click <strong>Save as Draft</strong> again, or click the main <strong>Save</strong> button to finalise it. Its PDF is marked DRAFT.</p>' |safe }}{% endif %}
+  <div class="card">
+    <div class="toolbar">
+      {% if is_new %}
+      <div><span class="muted">New proforma invoice</span><div class="qno">Proforma Invoice</div>
+        <span class="muted">Type the details below. The number is filled in automatically and can be edited.</span></div>
+      {% else %}
+      <div><span class="muted">Proforma Invoice</span><div class="qno">{{ row.pi_no }}{% if row.is_draft %} <span class="draft-badge">DRAFT</span>{% endif %}</div></div>
+      <div class="actions">
+        <a class="btn" href="{{ url_for('pi_pdf', pid=row.id, download=1) }}">Download PDF</a>
+        <a class="btn sec" href="{{ url_for('pi_pdf', pid=row.id) }}" target="_blank">Open PDF</a>
+      </div>
+      {% endif %}
+    </div>
+    {% if not is_new %}<p class="muted" style="margin-top:0">Save your changes first, then download the PDF - the PDF shows the saved proforma invoice.</p>{% endif %}
+    <div class="grid">
+      <div class="span2">
+        <label for="saved_customer">To (name &amp; address) *</label>
+        <select id="saved_customer" style="margin-bottom:6px">
+          <option value="">— pick a saved address, or type a new one below —</option>
+          {% for c in customers %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+        </select>
+        <textarea id="to_address" name="to_address" rows="5" required placeholder="Customer name&#10;Street / area&#10;City, Country">{{ row.to_address }}</textarea>
+        <div class="muted" style="font-size:12px;margin-top:6px">A new address is saved automatically and can then be picked on every document.</div>
+      </div>
+      <div>
+        <label for="no">No *</label>
+        <input id="no" name="no" value="{{ row.pi_no }}" maxlength="30" required>
+        <div class="muted" style="font-size:12px">{% if is_new %}Filled in automatically - you can edit it.{% endif %}</div>
+        <div style="height:10px"></div>
+        <label for="date">Date * (choose)</label>
+        <input type="date" id="date" name="date" value="{{ row.pi_date }}" required>
+        <div style="height:10px"></div>
+        <label for="tc_type">TC Type</label>
+        <input id="tc_type" name="tc_type" value="{{ row.tc_type }}" list="tc_list" placeholder="choose a previous one or type">
+        <datalist id="tc_list">{% for t in tc_options %}<option value="{{ t }}">{% endfor %}</datalist>
+        <div style="height:10px"></div>
+        <label for="vessel_name">Vessel Name</label>
+        <input id="vessel_name" name="vessel_name" value="{{ row.vessel_name }}">
+      </div>
+      <div>
+        <label for="your_po">Your PO No</label>
+        <input id="your_po" name="your_po" value="{{ row.your_po }}">
+        <div style="height:10px"></div>
+        <label for="our_jo">Our JO No</label>
+        <input id="our_jo" name="our_jo" value="{{ row.our_jo }}">
+        <div style="height:10px"></div>
+        <label for="terms">Terms</label>
+        <input id="terms" name="terms" value="{{ row.terms }}" placeholder="e.g. Advance Payment">
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Items</h2>
+    <p class="muted" style="margin-top:0">To add a heading such as <em>FOR VTR564-32</em>, type it in <strong>Item description</strong> and leave Part No, Quantity and Unit Price empty: it is printed in bold without a number.</p>
+    <table id="items">
+      <thead><tr>
+        <th style="width:44px">#</th><th>Item description *</th>
+        <th style="width:140px">Part No</th>
+        <th style="width:90px" class="num">Quantity *</th>
+        <th style="width:120px" class="num">Unit Price *</th>
+        <th style="width:120px" class="num">Total Price</th><th style="width:40px"></th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <p><button type="button" class="btn sec sm" id="addRow">+ Add item</button></p>
+
+    <div class="grid" style="margin-top:18px">
+      <div>
+        <label for="currency">Currency *</label>
+        <select id="currency" name="currency" required>
+          <option value="">— choose —</option>
+          {% for c in currencies %}<option value="{{ c }}" {{ 'selected' if row.currency == c }}>{{ c }}</option>{% endfor %}
+        </select>
+        <div style="height:10px"></div>
+        <label for="discount_type">Discount type</label>
+        <select id="discount_type" name="discount_type">
+          <option value="percent" {{ 'selected' if row.discount_type == 'percent' }}>Percentage (%)</option>
+          <option value="amount" {{ 'selected' if row.discount_type == 'amount' }}>Fixed amount</option>
+        </select>
+      </div>
+      <div>
+        <label for="discount_value">Discount (leave 0 if none)</label>
+        <input type="number" step="0.01" min="0" id="discount_value" name="discount_value" value="{{ row.discount_value or 0 }}">
+        <div style="height:10px"></div>
+        <label for="gst_rate">GST %</label>
+        <input type="number" step="0.01" min="0" max="100" id="gst_rate" name="gst_rate" value="{{ row.gst_rate or 0 }}">
+      </div>
+      <div class="span2">
+        <table style="margin-top:2px">
+          <tr><td>Sub Total</td><td class="num" id="sumSub">0.00</td></tr>
+          <tr><td>Discount</td><td class="num" id="sumDisc">0.00</td></tr>
+          <tr><td>GST</td><td class="num" id="sumGst">0.00</td></tr>
+          <tr><td><strong>Total (<span class="curr">—</span>)</strong></td><td class="num"><strong id="sumTotal" style="font-size:18px;color:var(--navy)">0.00</strong></td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Bank details</h2>
+    <p class="muted" style="margin-top:0">Printed under "Kindly arrange payment to our Bank account". Filled in from your saved bank details for the chosen currency - you can edit the text here.</p>
+    {% if bank_sets|length > 1 %}
+    <label for="bank_fill">Fill from saved bank details</label>
+    <select id="bank_fill" style="max-width:320px;margin-bottom:8px">
+      <option value="">— choose —</option>
+      {% for label, text in bank_sets %}<option value="{{ loop.index0 }}">{{ label }}</option>{% endfor %}
+    </select>
+    {% endif %}
+    <textarea id="bank_details" name="bank_details" rows="6" style="width:100%">{{ row.bank_details }}</textarea>
+  </div>
+
+  <div class="actions">
+    <button class="btn" type="submit">{{ 'Save & finalise' if row.is_draft and not is_new else 'Save' }} proforma invoice</button>
+    {% if is_new or row.is_draft %}<button class="btn sec" type="submit" name="save_as" value="draft" formnovalidate title="Saves everything typed so far - you can open it later and continue">Save as Draft</button>{% endif %}
+    <a class="btn sec" href="{{ url_for('pi_list') }}">{{ 'Cancel' if is_new else 'Back to proforma invoices' }}</a>
+  </div>
+</form>
+{% if not is_new %}
+{% if g.user and g.user['is_admin'] %}
+<form method="post" action="{{ url_for('pi_delete', pid=row.id) }}" style="margin-top:12px" onsubmit="return confirm('Delete proforma invoice {{ row.pi_no }}? This cannot be undone.')">
+  <button class="btn sm danger" type="submit">Delete this proforma invoice</button>
+</form>
+{% endif %}
+{% endif %}
+
+<script>
+const initialItems = {{ items|tojson }};
+const customers = {{ customers|tojson }};
+const bankSets = {{ bank_sets|tojson }};          // [[label, text], ...]
+document.getElementById('saved_customer').addEventListener('change', e => {
+  const c = customers.find(x => String(x.id) === e.target.value);
+  if (c) document.getElementById('to_address').value = c.address;
+});
+// bank details: follow the currency while the text is empty or still one of the saved sets
+const bankBox = document.getElementById('bank_details');
+function bankFor(cur) {
+  const own = bankSets.find(b => b[0] === cur + ' details');
+  return (own || bankSets[bankSets.length - 1] || ['', ''])[1];
+}
+document.getElementById('currency').addEventListener('change', e => {
+  const t = bankBox.value.trim();
+  if (!t || bankSets.some(b => b[1].trim() === t)) bankBox.value = bankFor(e.target.value);
+});
+const fill = document.getElementById('bank_fill');
+if (fill) fill.addEventListener('change', e => { if (e.target.value !== '') bankBox.value = bankSets[+e.target.value][1]; });
+
+const tbody = document.querySelector('#items tbody');
+function fmt(n){ return (isFinite(n) ? n : 0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function esc(s){ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
+function addRow(it = {}) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `
+    <td class="sno"></td>
+    <td><textarea name="description" rows="3">${esc(it.description)}</textarea></td>
+    <td><input name="part_no" value="${esc(it.part_no)}"></td>
+    <td><input name="qty" type="number" step="any" min="0" class="num" value="${esc(it.qty)}"></td>
+    <td><input name="unit_price" type="number" step="0.01" min="0" class="num" value="${esc(it.unit_price)}"></td>
+    <td><input class="lt num" readonly tabindex="-1"></td>
+    <td><button type="button" class="btn sm danger rm" title="Remove">&times;</button></td>`;
+  tbody.appendChild(tr);
+  recalc();
+}
+function recalc() {
+  let sub = 0, n = 0;
+  [...tbody.rows].forEach(tr => {
+    const v = name => tr.querySelector(`[name=${name}]`).value.trim();
+    const heading = v('description') && !v('part_no') && !v('qty') && !v('unit_price');
+    tr.querySelector('.sno').textContent = heading ? '' : ++n;
+    tr.querySelector('textarea').style.fontWeight = heading ? '700' : '';
+    const t = Math.round((parseFloat(v('qty')) || 0) * (parseFloat(v('unit_price')) || 0) * 100) / 100;
+    tr.querySelector('.lt').value = t ? fmt(t) : '';
+    sub += t;
+  });
+  const type = document.getElementById('discount_type').value;
+  const dv = parseFloat(document.getElementById('discount_value').value) || 0;
+  let disc = type === 'percent' ? Math.round(sub * dv) / 100 : dv;
+  if (disc > sub) disc = sub;
+  const rate = parseFloat(document.getElementById('gst_rate').value) || 0;
+  const gst = Math.round((sub - disc) * rate) / 100;
+  document.getElementById('sumSub').textContent = fmt(sub);
+  document.getElementById('sumDisc').textContent = disc ? '- ' + fmt(disc) : '0.00';
+  document.getElementById('sumGst').textContent = fmt(gst);
+  document.getElementById('sumTotal').textContent = fmt(sub - disc + gst);
+  document.querySelectorAll('.curr').forEach(e => e.textContent = document.getElementById('currency').value || '—');
+}
+tbody.addEventListener('input', recalc);
+tbody.addEventListener('click', e => {
+  if (e.target.classList.contains('rm') && tbody.rows.length > 1) { e.target.closest('tr').remove(); recalc(); }
+});
+document.getElementById('addRow').onclick = () => addRow();
+['discount_type', 'discount_value', 'gst_rate', 'currency'].forEach(id => document.getElementById(id).addEventListener('input', recalc));
+(initialItems.length ? initialItems : [{}]).forEach(addRow);
+</script>
+{% endblock %}
