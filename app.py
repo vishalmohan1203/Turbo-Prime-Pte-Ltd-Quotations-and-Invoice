@@ -4890,8 +4890,8 @@ def cn_delete(cid):
 
 # --------------------------------------------------------------------------
 # Proforma Invoices (stand-alone; laid out like PI-26-0010-MARINE_FORTUNE-VTR564_RH133.pdf). Every detail
-# is typed by hand. An item row with only a description (no part no, quantity or price) is a heading
-# ('FOR VTR564-32'): printed bold, without a number; the numbering of the other rows skips it.
+# is typed by hand. A row whose 'Heading' box is ticked ('FOR VTR564-32') is printed without a number or
+# price; the numbering of the items skips it. Text is printed as typed (bold only where made bold).
 # --------------------------------------------------------------------------
 def next_pi_no(db, year=None):
     """27-0001, 27-0002 ... (the template's 'No : 26-0010' style); always editable."""
@@ -4905,16 +4905,20 @@ def next_pi_no(db, year=None):
 
 
 def parse_pi(form, errors):
-    """Proforma invoice rows (headings and items) + discount + GST -> rows, totals."""
+    """Proforma invoice rows + discount + GST -> rows, totals. Every row is a numbered item unless its
+    'Heading' box is ticked (then it is printed without a number or price)."""
     rows, n = [], 0
-    for i, (desc, part, q, p) in enumerate(zip(form.getlist("description"), form.getlist("part_no"),
-                                                form.getlist("qty"), form.getlist("unit_price")), start=1):
+    descs = form.getlist("description")
+    heads = form.getlist("is_heading") + ["0"] * len(descs)
+    for i, (desc, part, q, p, hd) in enumerate(zip(descs, form.getlist("part_no"), form.getlist("qty"),
+                                                    form.getlist("unit_price"), heads), start=1):
         desc, part, q, p = desc.strip(), part.strip(), str(q).strip(), str(p).strip()
-        if not (desc or part or q or p):
+        if hd == "1":                                  # heading row (ticked 'Heading'): no number, no price
+            if desc:
+                rows.append({"is_heading": 1, "sno": "", "description": desc, "part_no": "", "qty": "",
+                             "unit_price": "", "line_total": ""})
             continue
-        if desc and not (part or q or p):              # heading row
-            rows.append({"is_heading": 1, "sno": "", "description": desc, "part_no": "", "qty": "",
-                         "unit_price": "", "line_total": ""})
+        if not (desc or part or q or p):
             continue
         n += 1
         if not desc:
@@ -4950,7 +4954,7 @@ def parse_pi(form, errors):
 
 def build_pi_pdf(row, items):
     """Proforma Invoice PDF like the template: letterhead, 'Proforma Invoice', To + No / Date / TC Type /
-    Your PO No / Our JO No / Vessel Name / Terms, item table with bold heading rows, Sub Total /
+    Your PO No / Our JO No / Vessel Name / Terms, item table (with any heading rows), Sub Total /
     Discount / GST / Total, bank details and 'On behalf of'. The totals and bank details sit at the
     bottom of the last page; the gaps shrink before anything moves on to the next page."""
     buf = io.BytesIO()
@@ -4987,7 +4991,7 @@ def build_pi_pdf(row, items):
     for it in items:
         if it["is_heading"]:
             spans.append(("SPAN", (1, len(rows)), (-1, len(rows))))
-            rows.append(["", Paragraph(styled(it["description"]), bold), "", "", "", ""])
+            rows.append(["", Paragraph(styled(it["description"]), base), "", "", "", ""])
         else:
             rows.append([Paragraph(txt(it["sno"]), ctr), Paragraph(styled(it["description"]), base),
                          Paragraph(txt(it["part_no"]), ctr), Paragraph(fmt_qty(it["qty"]), ctr),
@@ -5149,9 +5153,10 @@ def pi_view(pid):
                     "terms": h["terms"], "currency": h["currency"], "bank_details": h["bank_details"],
                     "discount_type": f.get("discount_type", "percent"), "discount_value": f.get("discount_value", "0"),
                     "gst_rate": f.get("gst_rate", "0")})
-        items = [{"description": a, "part_no": b, "qty": c_, "unit_price": d}
-                 for a, b, c_, d in zip(f.getlist("description"), f.getlist("part_no"), f.getlist("qty"),
-                                        f.getlist("unit_price"))] or [{}]
+        items = [{"description": a, "part_no": b, "qty": c_, "unit_price": d, "is_heading": e_ == "1"}
+                 for a, b, c_, d, e_ in zip(f.getlist("description"), f.getlist("part_no"), f.getlist("qty"),
+                                            f.getlist("unit_price"),
+                                            f.getlist("is_heading") + ["0"] * len(f.getlist("description")))] or [{}]
     elif is_new:
         row["pi_no"] = next_pi_no(db)
     customers = [dict(x) for x in db.execute("SELECT * FROM customers ORDER BY name COLLATE NOCASE")]
