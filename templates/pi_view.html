@@ -57,7 +57,7 @@
 
   <div class="card">
     <h2>Items</h2>
-    <p class="muted" style="margin-top:0">To add a heading such as <em>FOR VTR564-32</em>, type it in <strong>Item description</strong> and leave Part No, Quantity and Unit Price empty: it is printed in bold without a number.</p>
+    <p class="muted" style="margin-top:0">Every item row is numbered. For a heading such as <em>FOR VTR564-32</em>, tick <strong>Heading</strong> on that row: it is printed without a number or price (the numbering of the items carries on past it). Text is printed as typed - select it and click <strong>B</strong> to make it bold.</p>
     <table id="items">
       <thead><tr>
         <th style="width:44px">#</th><th>Item description *</th>
@@ -156,7 +156,10 @@ function esc(s){ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;
 function addRow(it = {}) {
   const tr = document.createElement('tr');
   tr.innerHTML = `
-    <td class="sno"></td>
+    <td><span class="sno"></span>
+      <input type="hidden" name="is_heading" value="${it.is_heading ? 1 : 0}">
+      <label style="display:block;font-size:11px;font-weight:400;margin-top:6px;white-space:nowrap;cursor:pointer" title="Print this row as a heading (no number, no price)">
+        <input type="checkbox" class="hchk" tabindex="-1" style="width:auto;margin:0 2px 0 0;vertical-align:middle" ${it.is_heading ? 'checked' : ''}>Heading</label></td>
     <td><textarea name="description" rows="3">${esc(it.description)}</textarea></td>
     <td><input name="part_no" value="${esc(it.part_no)}"></td>
     <td><input name="qty" type="number" step="any" min="0" class="num" value="${esc(it.qty)}"></td>
@@ -170,10 +173,16 @@ function recalc() {
   let sub = 0, n = 0;
   [...tbody.rows].forEach(tr => {
     const v = name => tr.querySelector(`[name=${name}]`).value.trim();
-    const heading = v('description') && !v('part_no') && !v('qty') && !v('unit_price');
+    const heading = tr.querySelector('.hchk').checked;
+    tr.querySelector('[name=is_heading]').value = heading ? 1 : 0;
     tr.querySelector('.sno').textContent = heading ? '' : ++n;
-    tr.querySelector('textarea').style.fontWeight = heading ? '700' : '';
-    const t = Math.round((parseFloat(v('qty')) || 0) * (parseFloat(v('unit_price')) || 0) * 100) / 100;
+    ['part_no', 'qty', 'unit_price'].forEach(k => {        // a heading has no part no, quantity or price
+      const el = tr.querySelector(`[name=${k}]`);
+      if (heading) el.value = '';
+      el.readOnly = heading;
+      el.style.visibility = heading ? 'hidden' : '';
+    });
+    const t = heading ? 0 : Math.round((parseFloat(v('qty')) || 0) * (parseFloat(v('unit_price')) || 0) * 100) / 100;
     tr.querySelector('.lt').value = t ? fmt(t) : '';
     sub += t;
   });
@@ -190,6 +199,7 @@ function recalc() {
   document.querySelectorAll('.curr').forEach(e => e.textContent = document.getElementById('currency').value || '—');
 }
 tbody.addEventListener('input', recalc);
+tbody.addEventListener('change', e => { if (e.target.classList.contains('hchk')) recalc(); });
 tbody.addEventListener('click', e => {
   if (e.target.classList.contains('rm') && tbody.rows.length > 1) { e.target.closest('tr').remove(); recalc(); }
 });
